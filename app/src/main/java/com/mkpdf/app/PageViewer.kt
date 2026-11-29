@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -62,10 +63,14 @@ import kotlin.math.sqrt
 private const val MIN_ZOOM = 0.5f
 private const val MAX_ZOOM = 4f
 
+/** Where the dragging finger currently points, in viewport coordinates. */
+private data class SelectionDrag(val side: Int, val viewportY: Float, val page: Int, val x: Float, val y: Float)
+
 /**
  * Continuous vertical list of pages. Pinch zooms around the fingers (50% to 400%), one finger scrolls up/down
  * and, when zoomed in, also pans sideways. Page images are re-rendered only after the zoom has settled.
  * A scroll handle with a page bubble appears while touching and fades out afterwards.
+ * Dragging a selection handle near the top/bottom edge auto-scrolls and extends the selection across pages.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -87,6 +92,30 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val scrolling = listState.isScrollInProgress
 
+    // ---- Cross-page selection drag: shared between all page items. ----
+    var selDrag by remember(doc.handle) { mutableStateOf<SelectionDrag?>(null) }
+    var selAnchorPage by remember(doc.handle) { mutableIntStateOf(0) }
+    var selAnchorGlyph by remember(doc.handle) { mutableIntStateOf(0) }
+    // True ONLY while a finger is physically down on a handle. The auto-scroll loop must never
+    // run without it, otherwise ordinary scrolling would keep extending the selection.
+    var fingerDown by remember(doc.handle) { mutableStateOf(false) }
+    val latestList by rememberUpdatedState(listState)
+    val latestVm by rememberUpdatedState(vm)
+    val latestViewport by rememberUpdatedState(viewport)
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestPan by rememberUpdatedState(panX)
+    val latestGap by rememberUpdatedState(gap)
+    val latestDoc by rememberUpdatedState(doc)
+
+    // Safety net: any new touch anywhere cancels a stale selection drag.
+    fun endSelectionDrag() { fingerDown = false; selDrag = null }
+
+    // Load links only for the pages actually on screen (cheap, once per page per generation).
+    LaunchedEffect(doc.handle, doc.generation) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+            .collect { pages -> vm.ensureLinksFor(pages.filter { it < doc.pages.size }) }
+    }
+
     // Re-render the page images only after the pinch has settled.
     LaunchedEffect(zoom) { delay(250); renderZoom = zoom }
     // Show the scroll handle on touch or scroll; hide it two seconds after the last activity.
@@ -94,6 +123,8 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
         showHandle = true
         if (!scrolling && !dragging) { delay(2000); showHandle = false }
     }
+    // A new document must never inherit a running drag.
+    LaunchedEffect(doc.handle, doc.generation) { endSelectionDrag() }
 
     fun clampPan(x: Float, z: Float): Float = if (z <= 1f) 0f else x.coerceIn(viewport.width * (1f - z), 0f)
     fun pageHeightPx(i: Int, z: Float): Float {
@@ -159,6 +190,44 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
         }
     }
 
+    // While a handle is HELD near an edge: scroll the list and keep extending the selection.
+    // Runs only while fingerDown is true, so lifting the finger always stops it.
+    LaunchedEffect(fingerDown) {
+        if (!fingerDown) return@LaunchedEffect
+        val edge = with(density) { 72.dp.toPx() }
+        while (fingerDown) {
+            val d = selDrag
+            if (d == null) { fingerDown = false; break }
+            val vh = latestViewport.height.toFloat()
+            val speed = when {
+                vh <= 0f -> 0f
+                d.viewportY < edge -> -((edge - d.viewportY) / edge) * 26f
+                d.viewportY > vh - edge -> ((d.viewportY - (vh - edge)) / edge) * 26f
+                else -> 0f
+            }
+            if (speed != 0f) latestList.dispatchRawDelta(-speed)
+            // Resolve the finger against the CURRENT layout, so it follows the page under it while scrolling.
+            val ls = latestList
+            val z = latestZoom
+            val vw = latestViewport.width.toFloat()
+            val contentLeft = if (z <= 1f) (vw - vw * z) / 2f else clampPan(latestPan, z)
+            val pageWidth = (vw * z - 2 * latestGap).coerceAtLeast(1f)
+            val topOffset = -ls.layoutInfo.viewportStartOffset
+            val hit = ls.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                info.index < latestDoc.pages.size && info.size > 0 &&
+                    d.viewportY >= info.offset + topOffset && d.viewportY < info.offset + topOffset + info.size
+            }
+            if (hit != null) {
+                val p = latestDoc.pages[hit.index]
+                val sy = hit.size / p.height
+                val px = ((d.x - contentLeft - latestGap) / (pageWidth / p.width)).coerceIn(0f, p.width)
+                val py = ((d.viewportY - (hit.offset + topOffset)) / sy).coerceIn(0f, p.height)
+                latestVm.extendSelection(selAnchorPage, selAnchorGlyph, hit.index, px, py)
+            }
+            delay(40)
+        }
+    }
+
     Box(
         Modifier.fillMaxSize()
             .background(if (dark) Color(0xFF2B2F2E) else Color(0xFFE3E8E6))
@@ -174,6 +243,8 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val down = event.changes.count { it.pressed }
                         if (down >= 2) {
+                            // A second finger means pinch/scroll, never a handle drag.
+                            endSelectionDrag()
                             val zc = event.calculateZoom()
                             val c = event.calculateCentroid(useCurrent = true)
                             val pan = event.calculatePan()
@@ -188,6 +259,8 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                             if (dx != 0f) panX = clampPan(panX + dx, zoom)
                         }
                     } while (event.changes.any { it.pressed })
+                    // The gesture ended: no finger is on a handle anymore.
+                    endSelectionDrag()
                 }
             }
     ) {
@@ -211,9 +284,31 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(count = doc.pages.size, key = { "${doc.handle}:$it" }) { index ->
-                        PdfPageItem(doc, index, pageW, renderW, ui.hits, active, ui.fields, vm, onField) {
-                            zoomBy(if (zoom > 1.1f) 1f else 2f, vw / 2f, vh / 2f)
-                        }
+                        PdfPageItem(
+                            doc, index, pageW, renderW, ui.hits, active, ui.fields, ui.links, ui.selection, vm, onField,
+                            { zoomBy(if (zoom > 1.1f) 1f else 2f, vw / 2f, vh / 2f) },
+                            { fingerDown },
+                            { side, anchorPage, anchorGlyph, localX, localY, pg ->
+                                selAnchorPage = anchorPage
+                                selAnchorGlyph = anchorGlyph
+                                val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
+                                val topOffset = -listState.layoutInfo.viewportStartOffset
+                                val itemTop = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
+                                selDrag = SelectionDrag(side, itemTop + localY, pg, left + gap + localX, 0f)
+                                fingerDown = true
+                            },
+                            { localX, localY, pg ->
+                                if (fingerDown) {
+                                    val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
+                                    val topOffset = -listState.layoutInfo.viewportStartOffset
+                                    val itemTop = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
+                                    selDrag = SelectionDrag(selDrag?.side ?: 0, itemTop + localY, pg, left + gap + localX, 0f)
+                                }
+                            },
+                            { endSelectionDrag() }
+                        )
                     }
                 }
             }
@@ -245,7 +340,7 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.size(36.dp, 72.dp).pointerInput(track, count) {
                         detectVerticalDragGestures(
-                            onDragStart = { dragFraction = progress; dragging = true },
+                            onDragStart = { endSelectionDrag(); dragFraction = progress; dragging = true },
                             onDragEnd = { dragging = false },
                             onDragCancel = { dragging = false },
                             onVerticalDrag = { change, dy ->
@@ -271,7 +366,12 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
 @Composable
 private fun PdfPageItem(
     doc: Document, index: Int, widthPx: Float, renderWidthPx: Float, hits: List<Hit>, active: Hit?, fields: List<FormField>,
-    vm: EditorViewModel, onField: (FormField) -> Unit, onToggleZoom: () -> Unit
+    links: List<PdfLink>, selection: List<TextSelection>, vm: EditorViewModel, onField: (FormField) -> Unit,
+    onToggleZoom: () -> Unit,
+    isDraggingSelection: () -> Boolean,
+    onSelectionDragStart: (side: Int, anchorPage: Int, anchorGlyph: Int, localX: Float, localY: Float, page: Int) -> Unit,
+    onSelectionDrag: (localX: Float, localY: Float, page: Int) -> Unit,
+    onSelectionDragEnd: () -> Unit
 ) {
     val page = doc.pages[index]
     val density = LocalDensity.current
@@ -294,13 +394,37 @@ private fun PdfPageItem(
     var hadFocus by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+
+    // This page's slice of the (possibly multi-page) selection.
+    val sel = selection.firstOrNull { it.page == index && it.rects.isNotEmpty() }
+    val isFirstSelPage = selection.firstOrNull()?.page == index
+    val isLastSelPage = selection.lastOrNull()?.page == index
+
+    // Local handle-drag bookkeeping. Keys never depend on the selection, so a drag is never restarted.
+    var dragSide by remember(doc.handle, index) { mutableIntStateOf(0) }
+    var boxX by remember(doc.handle, index) { mutableFloatStateOf(0f) }
+    var boxY by remember(doc.handle, index) { mutableFloatStateOf(0f) }
+    val latestSelection by rememberUpdatedState(selection)
+    val latestStartCb by rememberUpdatedState(onSelectionDragStart)
+    val latestMoveCb by rememberUpdatedState(onSelectionDrag)
+    val latestEndCb by rememberUpdatedState(onSelectionDragEnd)
+
+    // Safety: if the selection disappears, or the shared drag ended elsewhere, drop the local flag.
+    LaunchedEffect(selection.isEmpty()) { if (selection.isEmpty()) dragSide = 0 }
+
     fun commit() {
         hadFocus = false
         val e = editing ?: return
         editing = null
         if (editText != e.first.values.firstOrNull().orEmpty()) vm.setField(e.first.name, editText)
     }
-    DisposableEffect(Unit) { onDispose { commit() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            commit()
+            // Leaving composition (page scrolled away) must not leave a drag running.
+            if (dragSide != 0) { dragSide = 0; latestEndCb() }
+        }
+    }
     LaunchedEffect(editing) {
         if (editing != null) {
             hadFocus = false
@@ -317,7 +441,7 @@ private fun PdfPageItem(
     Box(
         Modifier.size(with(density) { widthPx.toDp() }, with(density) { heightPx.toDp() })
             .background(Color.White)
-            .pointerInput(doc.handle, doc.generation, index, fields) {
+            .pointerInput(doc.handle, doc.generation, index, fields, links, selection) {
                 // Nearest field within a finger-sized margin around each field (small fields are hard to hit exactly).
                 fun fieldAt(pos: Offset): Pair<FormField, Widget>? {
                     val sx = size.width / page.width
@@ -328,13 +452,16 @@ private fun PdfPageItem(
                     val my = 14.dp.toPx() / sy
                     var best: Pair<FormField, Widget>? = null
                     var bestDist = Float.MAX_VALUE
-                    for (f in fields) for (w in f.widgets) {
-                        if (w.hidden || w.page != index) continue
-                        val dx = maxOf(w.rect.left - x, 0f, x - w.rect.right) / mx
-                        val dy = maxOf(w.rect.top - y, 0f, y - w.rect.bottom) / my
-                        if (dx > 1f || dy > 1f) continue
-                        val d = dx * dx + dy * dy
-                        if (d < bestDist) { bestDist = d; best = f to w }
+                    for (f in fields) {
+                        if (f.readOnly) continue
+                        for (w in f.widgets) {
+                            if (w.hidden || w.page != index) continue
+                            val dx = maxOf(w.rect.left - x, 0f, x - w.rect.right) / mx
+                            val dy = maxOf(w.rect.top - y, 0f, y - w.rect.bottom) / my
+                            if (dx > 1f || dy > 1f) continue
+                            val d = dx * dx + dy * dy
+                            if (d < bestDist) { bestDist = d; best = f to w }
+                        }
                     }
                     return best
                 }
@@ -347,14 +474,50 @@ private fun PdfPageItem(
                         else -> { commit(); onField(f) }
                     }
                 }
+                fun linkAt(pos: Offset): PdfLink? {
+                    val sx = size.width / page.width
+                    val sy = size.height / page.height
+                    val x = pos.x / sx
+                    val y = pos.y / sy
+                    val mx = 14.dp.toPx() / sx
+                    val my = 14.dp.toPx() / sy
+                    var best: PdfLink? = null
+                    var bestDist = Float.MAX_VALUE
+                    for (l in links) {
+                        if (l.page != index) continue
+                        val dx = maxOf(l.rect.left - x, 0f, x - l.rect.right) / mx
+                        val dy = maxOf(l.rect.top - y, 0f, y - l.rect.bottom) / my
+                        if (dx > 1f || dy > 1f) continue
+                        val d = dx * dx + dy * dy
+                        if (d < bestDist) { bestDist = d; best = l }
+                    }
+                    return best
+                }
                 detectTapGestures(
-                    // Act as soon as the finger lifts instead of waiting to see whether it is a double tap.
-                    onPress = { pos ->
-                        val h = fieldAt(pos)
-                        if (h != null && tryAwaitRelease()) openField(h)
+                    onLongPress = { pos ->
+                        // Convert screen position to page coordinates (same space as engine).
+                        val sx = size.width / page.width
+                        val sy = size.height / page.height
+                        vm.selectAt(index, pos.x / sx, pos.y / sy)
                     },
-                    onDoubleTap = { pos -> if (fieldAt(pos) == null) onToggleZoom() },
-                    onTap = { pos -> if (fieldAt(pos) == null) commit() }
+                    onPress = { pos ->
+                        val link = linkAt(pos)
+                        if (link != null) {
+                            if (tryAwaitRelease()) vm.onLinkTapped(link)
+                        } else {
+                            val h = fieldAt(pos)
+                            if (h != null && tryAwaitRelease()) openField(h)
+                        }
+                    },
+                    onDoubleTap = { pos ->
+                        if (fieldAt(pos) == null && linkAt(pos) == null) onToggleZoom()
+                    },
+                    onTap = { pos ->
+                        if (fieldAt(pos) == null && linkAt(pos) == null) {
+                            commit()
+                            if (latestSelection.isNotEmpty()) vm.clearSelection()
+                        }
+                    }
                 )
             },
         contentAlignment = Alignment.Center
@@ -380,7 +543,8 @@ private fun PdfPageItem(
             hits.filter { it.page == index }.forEach { h ->
                 h.rects.forEach { paint(it, if (h == active) Color(0x88FF8800) else Color(0x66FFE500)) }
             }
-            fields.flatMap { it.widgets }.filter { it.page == index && !it.hidden }.forEach { paint(it.rect, Color(0x18008877)) }
+            fields.filter { !it.readOnly }.flatMap { it.widgets }.filter { it.page == index && !it.hidden }.forEach { paint(it.rect, Color(0x18008877)) }
+            sel?.rects?.forEach { paint(it, Color(0x553A86FF)) }
         }
         editing?.let { (f, w) ->
             val sx = widthPx / page.width
@@ -412,6 +576,128 @@ private fun PdfPageItem(
                 )
             }
         }
-        if (shown == null || error != null) Text(error ?: "Rendering…", color = if (error != null) Color.Red else Color.DarkGray)
+        // Floating Copy bar: shown on the LAST selected page (where the finger ends), hidden while dragging.
+        if (sel != null && isLastSelPage && dragSide == 0 && !isDraggingSelection()) {
+            val sx = widthPx / page.width
+            val sy = heightPx / page.height
+            val lastRect = sel.rects.last()
+            val left = (lastRect.left * sx).roundToInt()
+            val top = (lastRect.top * sy).roundToInt() - with(density) { 48.dp.roundToPx() }
+            Surface(
+                color = Color(0xE6303134),
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(left.coerceAtLeast(0), top.coerceAtLeast(0)) }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { vm.copySelection() },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                    ) { Text("Copy") }
+                    TextButton(
+                        onClick = { vm.selectAll(index) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                    ) { Text("Select all") }
+                }
+            }
+        }
+        // Selection handles. IMPORTANT: a handle's touch box stays composed while its own drag is
+        // running, even if this page stops being the first/last selected page. Removing the node
+        // mid-gesture would cancel the drag WITHOUT calling onDragEnd/onDragCancel.
+        val showStartHandle = sel != null && (isFirstSelPage || dragSide == 1)
+        val showEndHandle = sel != null && (isLastSelPage || dragSide == 2)
+        if (sel != null && (showStartHandle || showEndHandle)) {
+            val sx = widthPx / page.width
+            val sy = heightPx / page.height
+            val first = sel.rects.first()
+            val last = sel.rects.last()
+            val r = with(density) { 11.dp.toPx() }
+            val gapY = with(density) { 2.dp.toPx() }
+            val touch = with(density) { 32.dp.toPx() }
+            val handleColor = Color(0xFF3A86FF)
+
+            // Both handles hang below the text line; the squared corner faces the text.
+            val startCx = (first.left * sx - r).coerceAtLeast(r)
+            val startCy = first.bottom * sy + gapY + r
+            val endCx = (last.right * sx + r).coerceAtMost(widthPx - r)
+            val endCy = last.bottom * sy + gapY + r
+
+            Canvas(Modifier.fillMaxSize()) {
+                if (isFirstSelPage) {
+                    drawCircle(handleColor, radius = r, center = Offset(startCx, startCy))
+                    drawRect(handleColor, topLeft = Offset(startCx, startCy - r), size = Size(r, r))
+                }
+                if (isLastSelPage) {
+                    drawCircle(handleColor, radius = r, center = Offset(endCx, endCy))
+                    drawRect(handleColor, topLeft = Offset(endCx - r, endCy - r), size = Size(r, r))
+                }
+            }
+
+            val latestSy by rememberUpdatedState(sy)
+            val startOrigin by rememberUpdatedState(Offset(startCx - touch / 2, startCy - touch / 2))
+            val endOrigin by rememberUpdatedState(Offset(endCx - touch / 2, endCy - touch / 2))
+
+            // START handle: the anchor is the LAST glyph of the whole selection (may be on another page).
+            if (showStartHandle) {
+                val origin = if (dragSide == 1) Offset(boxX, boxY) else startOrigin
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset(origin.x.roundToInt(), origin.y.roundToInt()) }
+                        .size(with(density) { touch.toDp() })
+                        .pointerInput(doc.handle, doc.generation, index, "startHandle") {
+                            detectDragGestures(
+                                onDragStart = { off ->
+                                    val o = startOrigin
+                                    val whole = latestSelection
+                                    val anchorPage = whole.lastOrNull()?.page ?: index
+                                    val anchorGlyph = ((whole.lastOrNull()?.end ?: 1) - 1).coerceAtLeast(0)
+                                    boxX = o.x; boxY = o.y
+                                    dragSide = 1
+                                    latestStartCb(1, anchorPage, anchorGlyph, o.x + off.x, o.y + off.y, index)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    latestMoveCb(boxX + change.position.x, boxY + change.position.y, index)
+                                },
+                                onDragEnd = { dragSide = 0; latestEndCb() },
+                                onDragCancel = { dragSide = 0; latestEndCb() }
+                            )
+                        }
+                )
+            }
+            // END handle: the anchor is the FIRST glyph of the whole selection.
+            if (showEndHandle) {
+                val origin = if (dragSide == 2) Offset(boxX, boxY) else endOrigin
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset(origin.x.roundToInt(), origin.y.roundToInt()) }
+                        .size(with(density) { touch.toDp() })
+                        .pointerInput(doc.handle, doc.generation, index, "endHandle") {
+                            detectDragGestures(
+                                onDragStart = { off ->
+                                    val o = endOrigin
+                                    val whole = latestSelection
+                                    val anchorPage = whole.firstOrNull()?.page ?: index
+                                    val anchorGlyph = whole.firstOrNull()?.start ?: 0
+                                    boxX = o.x; boxY = o.y
+                                    dragSide = 2
+                                    latestStartCb(2, anchorPage, anchorGlyph, o.x + off.x, o.y + off.y, index)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    latestMoveCb(boxX + change.position.x, boxY + change.position.y, index)
+                                },
+                                onDragEnd = { dragSide = 0; latestEndCb() },
+                                onDragCancel = { dragSide = 0; latestEndCb() }
+                            )
+                        }
+                )
+            }
+        }
+        if (shown == null || error != null) Text(error ?: "Rendering...", color = if (error != null) Color.Red else Color.DarkGray)
     }
 }

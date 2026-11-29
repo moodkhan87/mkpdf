@@ -106,9 +106,11 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var splitRanges by remember { mutableStateOf<List<IntRange>>(emptyList()) }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var closeAsk by remember { mutableStateOf(false) }
-    var closeAfterSave by remember { mutableStateOf(false) }
+        var closeAfterSave by remember { mutableStateOf(false) }
         var exitAfter by remember { mutableStateOf(false) }
-    var exiting by remember { mutableStateOf(false) }
+        var exiting by remember { mutableStateOf(false) }
+        var passwordInput by remember { mutableStateOf("") }
+    var pendingLink by remember { mutableStateOf<String?>(null) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -237,9 +239,74 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 TextButton(onClick = { closeAsk = false; exitAfter = false }) { Text("Cancel") }
             }
         }, confirmButton = {})
-    ui.error?.let { AlertDialog(onDismissRequest = vm::dismissError, title = { Text("MKpdf") }, text = { Text(it) }, confirmButton = { TextButton(onClick = vm::dismissError) { Text("OK") } }) }
-    ui.message?.let { AlertDialog(onDismissRequest = vm::dismissMessage, title = { Text("MKpdf") }, text = { Text(it) }, confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("OK") } }) }
-
+    // Password sentinels are handled by the password dialog below; never show them as raw text.
+    ui.error?.takeIf { it != "PASSWORD_REQUIRED" && it != "WRONG_PASSWORD" }?.let {
+        AlertDialog(onDismissRequest = vm::dismissError, title = { Text("MKpdf") }, text = { Text(it) },
+            confirmButton = { TextButton(onClick = vm::dismissError) { Text("OK") } })
+    }
+    ui.passwordUri?.let { uri ->
+        val isWrong = ui.error == "WRONG_PASSWORD"
+        AlertDialog(
+            onDismissRequest = {
+                passwordInput = ""
+                vm.clearPasswordPrompt()
+            },
+            title = { Text(if (isWrong) "Wrong password" else "Password required") },
+            text = {
+                Column {
+                    if (isWrong) Text("The password is incorrect. Try again.")
+                    else Text("This PDF is protected. Enter the password to open it.")
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pwd = passwordInput
+                        passwordInput = ""
+                        vm.openWithPassword(uri, pwd)
+                    },
+                    enabled = passwordInput.isNotBlank() && !ui.busy
+                ) { Text("Open") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    passwordInput = ""
+                    vm.clearPasswordPrompt()
+                }) { Text("Cancel") }
+            }
+        )
+    }
+    // Handle special link messages before the normal message dialog.
+    LaunchedEffect(ui.message) {
+        val msg = ui.message ?: return@LaunchedEffect
+        when {
+            msg.startsWith("GoToPage:") -> {
+                val page = msg.removePrefix("GoToPage:").toIntOrNull()
+                if (page != null) {
+                    listState.animateScrollToItem(page.coerceIn(0, (pageCount - 1).coerceAtLeast(0)))
+                }
+                vm.dismissMessage()
+            }
+            msg.startsWith("OpenLink:") -> {
+                pendingLink = msg.removePrefix("OpenLink:")
+                vm.dismissMessage()
+            }
+        }
+    }
+    ui.message?.let { msg ->
+        if (!msg.startsWith("GoToPage:") && !msg.startsWith("OpenLink:")) {
+            AlertDialog(onDismissRequest = vm::dismissMessage, title = { Text("MKpdf") }, text = { Text(msg) }, confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("OK") } })
+        }
+    }
     when (dialog) {
         "blank" -> PageInsertDialog("Add Blank Page", pageCount, page + 1, "Add", { dialog = "" }) { after, no ->
             dialog = ""; vm.edit("insert_blank", "at" to if (after) no else no - 1)
@@ -290,5 +357,38 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             val fields = ui.fields.sortedBy { if (it.name == selectedField) 0 else 1 }
             fields.forEach { f -> key(f.name) { FieldEditor(f, ui.busy) { vm.setField(f.name, it) } } }
         }
+    }
+    pendingLink?.let { url ->
+        val allowed = url.startsWith("http://") || url.startsWith("https://") ||
+                url.startsWith("mailto:") || url.startsWith("tel:")
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            title = { Text("Open link?") },
+            text = {
+                Column {
+                    Text("You are about to open:")
+                    Spacer(Modifier.height(8.dp))
+                    Text(url, style = MaterialTheme.typography.bodyMedium)
+                    if (!allowed) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("This link type is not supported.", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                if (allowed) {
+                    TextButton(onClick = {
+                        try {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                            context.startActivity(intent)
+                        } catch (_: Exception) { }
+                        pendingLink = null
+                    }) { Text("Open") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLink = null }) { Text("Cancel") }
+            }
+        )
     }
 }

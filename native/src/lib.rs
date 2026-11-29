@@ -167,11 +167,14 @@ impl State {
         if page >= self.doc(id)?.info.pages.len() {
             return Err("No such page".into());
         }
-        let c = self.cache(id)?;
-        if let Some(t) = c.texts.get(&page) {
-            return Ok(t.clone());
+        // Fast path: already extracted for this generation.
+        {
+            let c = self.cache(id)?;
+            if let Some(t) = c.texts.get(&page) {
+                return Ok(t.clone());
+            }
         }
-        let r = c.renderer.render(RenderRequest {
+        let r = self.cache(id)?.renderer.render(RenderRequest {
             page,
             kind: RequestKind::Text,
             tile: None,
@@ -183,21 +186,81 @@ impl State {
             return Err(e);
         }
         let text = r.text.ok_or("Renderer returned no text layer")?;
-        if c.texts.len() >= 12 {
-            c.texts.clear();
+        let c = self.cache(id)?;
+        // Evict ONE arbitrary page instead of wiping the whole cache, so dragging a
+        // selection across many pages does not re-extract the same pages over and over.
+        if c.texts.len() >= 24 {
+            if let Some(victim) = c.texts.keys().next().copied() {
+                c.texts.remove(&victim);
+            }
         }
         c.texts.insert(page, text.clone());
         Ok(text)
     }
-    fn open(&mut self, name: &str, bytes: Arc<Vec<u8>>) -> R<DocId> {
+        /// One page's slice of a selection, or null when the page has no glyphs.
+    fn span_slice(&mut self, id: DocId, page: usize, start: usize, end: usize) -> R<Value> {
+        let text = self.page_text(id, page)?;
+        let n = text.glyphs.len();
+        if n == 0 || end <= start {
+            return Ok(Value::Null);
+        }
+        let a = start.min(n - 1);
+        let b = end.min(n);
+        if b <= a {
+            return Ok(Value::Null);
+        }
+        let range = a..b;
+        Ok(json!({
+            "page": page,
+            "start": a,
+            "end": b,
+            "text": text.text_of(range.clone()),
+            "rects": text.line_rects(range)
+        }))
+    }
+
+    /// Whole pages between the two ends are taken in full; the two end pages are sliced.
+    fn span_range(&mut self, id: DocId, p1: usize, g1: usize, p2: usize, g2: usize) -> R<Value> {
+        let count = self.doc(id)?.info.pages.len();
+        if count == 0 {
+            return Ok(json!({"pages": []}));
+        }
+        let forward = (p1, g1) <= (p2, g2);
+        let (sp, sg, ep, eg) = if forward { (p1, g1, p2, g2) } else { (p2, g2, p1, g1) };
+        let sp = sp.min(count - 1);
+        let ep = ep.min(count - 1);
+        // Cap the span so one drag can never lock the worker for a long time.
+        let ep = ep.min(sp + 199);
+        let mut out: Vec<Value> = Vec::new();
+        for p in sp..=ep {
+            let n = self.page_text(id, p)?.glyphs.len();
+            if n == 0 {
+                continue;
+            }
+            let a = if p == sp { sg.min(n - 1) } else { 0 };
+            let b = if p == ep { eg.min(n - 1) + 1 } else { n };
+            if let Some(v) = self.span_slice(id, p, a, b)?.as_object() {
+                out.push(Value::Object(v.clone()));
+            }
+        }
+        Ok(json!({"pages": out}))
+    }
+    fn open(&mut self, name: &str, bytes: Arc<Vec<u8>>, password: Option<&str>) -> R<DocId> {
         let id = self
             .session
-            .open(name.to_owned(), None, bytes, None)
-            .map_err(|e| e.to_string())?;
-        if self.doc(id)?.info.encrypted {
-            self.session.close(id);
-            return Err("Encrypted PDFs are outside MKpdf's scope".into());
-        }
+            .open(name.to_owned(), None, bytes, password)
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("WrongPassword") || msg.contains("password") || msg.contains("Password") {
+                    if password.is_none() {
+                        "PASSWORD_REQUIRED".into()
+                    } else {
+                        "WRONG_PASSWORD".into()
+                    }
+                } else {
+                    msg
+                }
+            })?;
         if !self.doc(id)?.editable() {
             self.session.close(id);
             return Err("The engine could not create an editable document".into());
@@ -214,7 +277,8 @@ impl State {
         }
         if op == "open" {
             let p = self.private_path(string(&v, "path")?)?;
-            let id = self.open(string(&v, "name")?, read_file(&p)?)?;
+            let password = v["password"].as_str();
+            let id = self.open(string(&v, "name")?, read_file(&p)?, password)?;
             return self.info(id);
         }
         if op == "blank" {
@@ -222,7 +286,7 @@ impl State {
                 .session
                 .create_blank(595.0, 842.0, 1)
                 .map_err(|e| e.to_string())?;
-            let id = self.open("Untitled.pdf", bytes)?;
+            let id = self.open("Untitled.pdf", bytes, None)?;
             return self.info(id);
         }
         if op == "combine" {
@@ -243,7 +307,7 @@ impl State {
                 sources.push((string(input, "name")?.to_owned(), bytes));
             }
             let bytes = self.session.combine(&sources).map_err(|e| e.to_string())?;
-            let id = self.open("Combined.pdf", bytes)?;
+            let id = self.open("Combined.pdf", bytes, None)?;
             return self.info(id);
         }
         let id = DocId(v["handle"].as_u64().ok_or("Expected handle")?);
@@ -281,6 +345,141 @@ impl State {
                     json!({"lines":self.doc(id)?.text_lines(page).iter().enumerate().map(|(i,l)|
                     json!({"index":i,"text":l.text,"rect":l.rect,"editable":l.decodable,"size":l.size,"font":l.base_font})).collect::<Vec<_>>() }),
                 );
+            }
+            "links" => {
+                let page = integer(&v, "page")?;
+                let d = self.doc(id)?;
+                let links = d.links().iter().filter(|l| l.page == page).filter_map(|l| {
+                    let (kind, target) = match &l.action {
+                        pdfcraft_annot::links::LinkAction::Page(p) => ("page", json!(*p)),
+                        pdfcraft_annot::links::LinkAction::Uri(u) => ("uri", json!(u)),
+                        pdfcraft_annot::links::LinkAction::Other(_) => return None,
+                    };
+                    let rect = d.info.pages.get(page).map(|p| {
+                        let a = p.user_to_view(l.rect[0] as f32, l.rect[1] as f32);
+                        let b = p.user_to_view(l.rect[2] as f32, l.rect[3] as f32);
+                        [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+                    })?;
+                    Some(json!({
+                        "page": page,
+                        "rect": rect,
+                        "kind": kind,
+                        "target": target
+                    }))
+                }).collect::<Vec<_>>();
+                return Ok(json!({"links": links}));
+            }
+            "select_at" => {
+                let page = integer(&v, "page")?;
+                let x = number(&v, "x")? as f32;
+                let y = number(&v, "y")? as f32;
+                let text = self.page_text(id, page)?;
+                let Some(glyph_idx) = text.nearest(x, y) else {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                };
+                let glyph = &text.glyphs[glyph_idx];
+                // Only accept if the point is reasonably close to the glyph (inside or near its rect).
+                let pad = 8.0; // points
+                let r = glyph.rect;
+                let inside = x >= r[0] - pad && x <= r[2] + pad && y >= r[1] - pad && y <= r[3] + pad;
+                if !inside {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                }
+                let Some((a, b)) = text.word_at(glyph_idx) else {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                };
+                let end = b + 1;
+                let range = a..end;
+                return Ok(json!({
+                    "start": a,
+                    "end": end,
+                    "text": text.text_of(range.clone()),
+                    "rects": text.line_rects(range)
+                }));
+            }
+                        "select_range" => {
+                let page = integer(&v, "page")?;
+                let start = integer(&v, "start")?;
+                let end = integer(&v, "end")?;
+                if end <= start {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                }
+                let text = self.page_text(id, page)?;
+                let range = start..end;
+                return Ok(json!({
+                    "start": start,
+                    "end": end,
+                    "text": text.text_of(range.clone()),
+                    "rects": text.line_rects(range)
+                }));
+            }
+            "select_to" => {
+                let page = integer(&v, "page")?;
+                let anchor = integer(&v, "anchor")?;
+                let x = number(&v, "x")? as f32;
+                let y = number(&v, "y")? as f32;
+                let text = self.page_text(id, page)?;
+                let n = text.glyphs.len();
+                if n == 0 {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                }
+                let Some(idx) = text.nearest(x, y) else {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                };
+                let anchor = anchor.min(n - 1);
+                let a = anchor.min(idx);
+                let b = anchor.max(idx) + 1;
+                let range = a..b;
+                return Ok(json!({
+                    "start": a,
+                    "end": b,
+                    "text": text.text_of(range.clone()),
+                    "rects": text.line_rects(range)
+                }));
+            }
+            "select_page" => {
+                let page = integer(&v, "page")?;
+                let text = self.page_text(id, page)?;
+                let n = text.glyphs.len();
+                if n == 0 {
+                    return Ok(json!({"start":0,"end":0,"text":"","rects":[]}));
+                }
+                let range = 0..n;
+                return Ok(json!({
+                    "start": 0,
+                    "end": n,
+                    "text": text.text_of(range.clone()),
+                    "rects": text.line_rects(range)
+                }));
+            }
+                        "glyph_at" => {
+                let page = integer(&v, "page")?;
+                let x = number(&v, "x")? as f32;
+                let y = number(&v, "y")? as f32;
+                let text = self.page_text(id, page)?;
+                let idx = text.nearest(x, y).map(|i| i as i64).unwrap_or(-1);
+                return Ok(json!({"index": idx}));
+            }
+            "select_span_to" => {
+                let ap = integer(&v, "anchor_page")?;
+                let ag = integer(&v, "anchor_glyph")?;
+                let fp = integer(&v, "page")?;
+                let x = number(&v, "x")? as f32;
+                let y = number(&v, "y")? as f32;
+                let text = self.page_text(id, fp)?;
+                let n = text.glyphs.len();
+                if n == 0 {
+                    return Ok(json!({"pages": []}));
+                }
+                let fg = text.nearest(x, y).unwrap_or(0).min(n - 1);
+                return self.span_range(id, ap, ag, fp, fg);
+            }
+            "select_span" => {
+                let sp = integer(&v, "start_page")?;
+                let sg = integer(&v, "start")?;
+                let ep = integer(&v, "end_page")?;
+                let eg = integer(&v, "end")?;
+                return self.span_range(id, sp, sg, ep, eg);
             }
             "fields" => {
                 let d = self.doc(id)?;
