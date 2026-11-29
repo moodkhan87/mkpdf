@@ -28,6 +28,8 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     private var forceDirty=false
     /** Pages whose links were already fetched for the current document generation. */
     private val loadedLinkPages = mutableSetOf<Int>()
+    /** True when the open document started life encrypted and is now an unprotected working copy. */
+    private var decryptedCopy = false
 
     init { perform {repo.run {init()};_ui.update {it.copy(recoveryAvailable=repo.saf.recovery.isFile)}} }
     fun dismissError() {_ui.update {it.copy(error=null)}}
@@ -81,7 +83,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 try {val d=call("open",null,"path" to file.absolutePath,"name" to name);saf.persistRead(uri);d}
                 finally {file.delete()}
             }
-            replace(value);sourceUri=uri
+            decryptedCopy=false;replace(value);sourceUri=uri
             _ui.update { it.copy(passwordUri = null) }
         } catch (e: Exception) {
             val msg = e.message ?: ""
@@ -163,7 +165,11 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 val snap=call("snapshot",d)
                 saf.write(uri,File(snap.getString("path")))
                 call("mark_saved",d).also {forceDirty=false}
-            };publish(value);sourceUri=uri;_ui.update {it.copy(message="Saved a PDF copy. Original source was not overwritten.")}
+            };publish(value);sourceUri=uri
+            _ui.update {it.copy(message=if(decryptedCopy)
+                "Saved WITHOUT password protection. The original protected file was not changed."
+                else "Saved a PDF copy. Original source was not overwritten.")}
+            decryptedCopy=false
         }
     }
 
@@ -241,6 +247,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         perform {
             repo.run {call("close",d);clearCache();saf.recovery.delete()}
             sourceUri=null
+            decryptedCopy=false
             _ui.update {it.copy(doc=null,query="",hits=emptyList(),selectedHit=-1,searching=false,
                 lines=emptyList(),fields=emptyList(),recoveryAvailable=false,passwordUri=null,links=emptyList(),selection=emptyList())}
 		loadedLinkPages.clear()
@@ -255,7 +262,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 try {call("open",null,"path" to file.absolutePath,"name" to name)}
                 finally {file.delete()}
             }
-            replace(value);sourceUri=null
+            decryptedCopy=false;replace(value);sourceUri=null
             _ui.update { it.copy(passwordUri = null) }
         } catch (e: Exception) {
             val msg = e.message ?: ""
@@ -269,15 +276,29 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         try {
             val value = repo.run {
                 val (name, file) = saf.stage(uri)
-                try {
+                val opened = try {
                     call("open", null, "path" to file.absolutePath, "name" to name, "password" to password)
                 } finally {
                     file.delete()
                 }
+                val encrypted = opened.document()
+                val copy = try {
+                    val snap = call("snapshot", encrypted)
+                    call("open", null, "path" to snap.getString("path"), "name" to name)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { null }
+                if (copy != null) {
+                    runCatching { call("close", encrypted); clearCache() }
+                    copy
+                } else {
+                    opened   // fall back to the encrypted document instead of losing the file
+                }
             }
+            decryptedCopy = true
             replace(value)
-            sourceUri = uri
-            _ui.update { it.copy(passwordUri = null) }
+            sourceUri = null
+            _ui.update { it.copy(passwordUri = null,
+                message = "Opened as an unprotected working copy. Saving creates a PDF without a password; your original file stays protected.") }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (msg == "PASSWORD_REQUIRED" || msg == "WRONG_PASSWORD") {
