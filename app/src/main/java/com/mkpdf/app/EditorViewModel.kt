@@ -167,7 +167,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 call("mark_saved",d).also {forceDirty=false}
             };publish(value);sourceUri=uri
             _ui.update {it.copy(message=if(decryptedCopy)
-                "Saved WITHOUT password protection. The original protected file was not changed."
+                "Saved a copy. Password protection may still apply; the original file was not changed."
                 else "Saved a PDF copy. Original source was not overwritten.")}
             decryptedCopy=false
         }
@@ -298,7 +298,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
             replace(value)
             sourceUri = null
             _ui.update { it.copy(passwordUri = null,
-                message = "Opened as an unprotected working copy. Saving creates a PDF without a password; your original file stays protected.") }
+                message = "This PDF's protection is not fully supported yet. Pages may appear blank. Your original file is never modified.") }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (msg == "PASSWORD_REQUIRED" || msg == "WRONG_PASSWORD") {
