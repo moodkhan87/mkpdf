@@ -111,6 +111,9 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         var exiting by remember { mutableStateOf(false) }
         var passwordInput by remember { mutableStateOf("") }
     var pendingLink by remember { mutableStateOf<String?>(null) }
+    var organizeOpen by remember { mutableStateOf(false) }
+    var organizePages by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var organizeMode by remember { mutableStateOf("") }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -137,6 +140,12 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     }
     val split = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { tree -> vm.splitRanges(tree, splitRanges) } }
 
+    val organizeTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            if (organizeMode == "jpeg") vm.exportJpeg(tree, organizePages) else vm.extractPages(tree, organizePages)
+        }
+    }
+
     LaunchedEffect(doc?.handle) { if (doc != null) listState.scrollToItem(0) }
     LaunchedEffect(ui.selectedHit, ui.hits) { ui.hits.getOrNull(ui.selectedHit)?.let { listState.animateScrollToItem(it.page) } }
     LaunchedEffect(searchOpen) { if (searchOpen) searchFocus.requestFocus() }
@@ -144,7 +153,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         val uri = external
         if (uri != null && !ui.busy) { onExternalHandled(); replaceSafely { vm.openExternal(uri) } }
     }
-    BackHandler(enabled = doc != null || searchOpen) { if (searchOpen) closeSearch() else requestClose() }
+    BackHandler(enabled = !organizeOpen && (doc != null || searchOpen)) { if (searchOpen) closeSearch() else requestClose() }
     LaunchedEffect(closeAfterSave, doc?.dirty, ui.busy, ui.error) {
         if (closeAfterSave && ui.error != null) closeAfterSave = false
         else if (closeAfterSave && doc != null && !doc.dirty && !ui.busy) { closeAfterSave = false; vm.closeDocument() }
@@ -154,7 +163,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     val ready = doc != null && !ui.busy
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Surface(shadowElevation = 3.dp, color = MaterialTheme.colorScheme.surface) {
+        if (!organizeOpen) Surface(shadowElevation = 3.dp, color = MaterialTheme.colorScheme.surface) {
             Column {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (searchOpen) {
@@ -193,6 +202,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                                     combine.launch(arrayOf("application/pdf"))
                                 }
                                 item("Split files", doc != null) { dialog = "split" }
+                                item("Organize pages", doc != null) { organizeOpen = true }
                                 item("Print", doc != null) { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } }
                                 item("Send", doc != null) { vm.prepareCopy { file, _, _ -> PrintHelper.share(context, file) } }
                                 item("Exit") { requestExit() }
@@ -206,7 +216,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
-        if (searchOpen && ui.query.isNotBlank())
+        if (!organizeOpen && searchOpen && ui.query.isNotBlank())
             Text("${if (ui.selectedHit >= 0) ui.selectedHit + 1 else 0} / ${ui.hits.size} matches${if (ui.searching) " · searching…" else ""}", Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         if (doc == null) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -218,6 +228,17 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 OutlinedButton(onClick = { combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Combine files") }
                 }
             }
+        } else if (organizeOpen) {
+            OrganizeScreen(doc, ui, vm,
+                onBack = { organizeOpen = false },
+                onAddBlank = { dialog = "blank" },
+                onAddFromPdf = { dialog = "import" },
+                onAddImage = { imagePage = page; imageRect = null; imageAsPage = true; images.launch(arrayOf("image/png", "image/jpeg")) },
+                onDelete = { vm.deletePages(it) },
+                onExtract = { organizePages = it; organizeMode = "pdf"; organizeTree.launch(null) },
+                onRotate = { pages, deg -> vm.rotatePages(pages, deg) },
+                onExportJpeg = { organizePages = it; organizeMode = "jpeg"; organizeTree.launch(null) },
+                onPrint = { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } })
         } else {
             Box(Modifier.weight(1f)) {
                 PdfPages(doc, ui, vm, listState) { f -> selectedField = f.name; dialog = "fields" }

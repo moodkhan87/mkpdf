@@ -500,6 +500,49 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     /** Called by the viewer for the pages currently on screen. */
     fun ensureLinksFor(pages: List<Int>) { pages.forEach(::ensureLinks) }
 
+    /** Rotate only the chosen pages, as one undo step. */
+    fun rotatePages(pages: List<Int>, degrees: Int) {
+        val d = _ui.value.doc ?: return
+        if (pages.isEmpty()) return
+        searchJob?.cancel()
+        perform { publish(repo.run { call("rotate", d, "pages" to pages, "degrees" to degrees) }) }
+    }
+
+    /** Write ONE PDF containing the chosen pages, in document order, into the picked folder. */
+    fun extractPages(tree: Uri, pages: List<Int>) {
+        val d = _ui.value.doc ?: return
+        if (pages.isEmpty()) return
+        perform {
+            repo.run {
+                val out = call("extract", d, "pages" to pages)
+                val base = d.name.substringBeforeLast('.')
+                val label = if (pages.size == 1) "${pages.first() + 1}" else "${pages.size}-pages"
+                saf.write(saf.child(tree, "$base-$label.pdf"), File(out.getString("path")))
+            }
+            _ui.update { it.copy(message = "Extracted ${pages.size} page(s) to a new PDF.") }
+        }
+    }
+
+    /** Save each chosen page as a JPEG image in the picked folder. */
+    fun exportJpeg(tree: Uri, pages: List<Int>) {
+        val d = _ui.value.doc ?: return
+        if (pages.isEmpty()) return
+        perform {
+            var count = 0
+            val base = d.name.substringBeforeLast('.')
+            for (p in pages) {
+                coroutineContext.ensureActive()
+                val bmp = repo.run { render(d, p, 1600) }
+                val tmp = File(getApplication<Application>().cacheDir, "export.jpg")
+                tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                repo.saf.write(repo.saf.child(tree, "$base-${p + 1}.jpg"), tmp)
+                tmp.delete()
+                count++
+            }
+            _ui.update { it.copy(message = "Saved $count JPEG image(s).") }
+        }
+    }
+
     fun loadLines(page:Int) {
         val d=_ui.value.doc?:return
         perform {
