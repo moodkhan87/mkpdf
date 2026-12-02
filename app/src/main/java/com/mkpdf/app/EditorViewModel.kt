@@ -535,7 +535,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 val bmp = repo.run { render(d, p, 1600) }
                 val tmp = File(getApplication<Application>().cacheDir, "export.jpg")
                 tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                repo.saf.write(repo.saf.child(tree, "$base-${p + 1}.jpg"), tmp)
+                repo.saf.write(repo.saf.child(tree, "$base-${p + 1}.jpg", "image/jpeg"), tmp)
                 tmp.delete()
                 count++
             }

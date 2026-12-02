@@ -110,6 +110,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         var exitAfter by remember { mutableStateOf(false) }
         var exiting by remember { mutableStateOf(false) }
         var passwordInput by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
     var pendingLink by remember { mutableStateOf<String?>(null) }
     var organizeOpen by remember { mutableStateOf(false) }
     var organizePages by remember { mutableStateOf<List<Int>>(emptyList()) }
@@ -270,6 +271,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         AlertDialog(
             onDismissRequest = {
                 passwordInput = ""
+		showPassword = false
                 vm.clearPasswordPrompt()
             },
             title = { Text(if (isWrong) "Wrong password" else "Password required") },
@@ -283,7 +285,15 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                         onValueChange = { passwordInput = it },
                         label = { Text("Password") },
                         singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        visualTransformation = if (showPassword)
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(if (showPassword) MkIcons.EyeOff else MkIcons.Eye,
+                                    if (showPassword) "Hide password" else "Show password")
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -293,6 +303,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     onClick = {
                         val pwd = passwordInput
                         passwordInput = ""
+			showPassword = false
                         vm.openWithPassword(uri, pwd)
                     },
                     enabled = passwordInput.isNotBlank() && !ui.busy
@@ -301,6 +312,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             dismissButton = {
                 TextButton(onClick = {
                     passwordInput = ""
+		    showPassword = false
                     vm.clearPasswordPrompt()
                 }) { Text("Cancel") }
             }

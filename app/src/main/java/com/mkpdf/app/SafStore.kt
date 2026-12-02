@@ -60,9 +60,10 @@ class SafStore(private val context: Context) {
         val output=resolver.openOutputStream(uri,"wt") ?: throw IOException("Cannot write destination")
         output.use { dst -> file.inputStream().use { it.copyTo(dst,64*1024) }; dst.flush() }
     }
-    fun child(tree: Uri, name: String): Uri {
+    /** Create a file inside a picked folder. The MIME type decides the extension the provider appends. */
+    fun child(tree: Uri, name: String, mime: String = "application/pdf"): Uri {
         val parent=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree))
-        return DocumentsContract.createDocument(resolver,parent,"application/pdf",name)
+        return DocumentsContract.createDocument(resolver,parent,mime,name)
             ?: throw IOException("Provider could not create $name")
     }
     fun cleanInputs() {root.listFiles()?.filter { it.name.startsWith("input-") }?.forEach {it.delete()} }

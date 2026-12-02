@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -177,11 +178,14 @@ private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected
             bmp?.let {
                 Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             } ?: Text("…", color = Color.Gray)
-            Box(Modifier.align(Alignment.TopEnd).size(24.dp)
-                .background(if (isSelected) Color(0xFFE53935) else Color.Transparent, RoundedCornerShape(3.dp)),
-                contentAlignment = Alignment.Center) {
-                if (isSelected) Icon(MkIcons.Check, "Selected", Modifier.size(18.dp), tint = Color.White)
-                else Box(Modifier.size(18.dp).background(Color.Transparent, RoundedCornerShape(3.dp)))
+            // Always-visible checkbox. The dark plate keeps it readable on white, black or coloured pages.
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp)
+                    .background(if (isSelected) Color(0xFFE53935) else Color(0xCC1C1F1E), RoundedCornerShape(3.dp))
+                    .border(1.5.dp, if (isSelected) Color(0xFFE53935) else Color(0xFFB8C0BE), RoundedCornerShape(3.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) Icon(MkIcons.Check, "Selected", Modifier.size(16.dp), tint = Color.White)
             }
         }
         Spacer(Modifier.height(4.dp))
