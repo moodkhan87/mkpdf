@@ -12,7 +12,8 @@ data class Hit(val page: Int, val start: Int, val rects: List<PdfRect>)
 data class PdfLink(val page: Int, val rect: PdfRect, val kind: String, val target: String)
 /** One page's slice of a selection. A selection may cover several pages. */
 data class TextSelection(val page: Int, val start: Int, val end: Int, val text: String, val rects: List<PdfRect>)
-
+/** One entry in the home-screen history. Only files opened through the in-app picker are listed. */
+data class RecentFile(val uri: String, val name: String, val openedAt: Long, val size: Long)
 data class TextLine(val index: Int, val text: String, val editable: Boolean)
 data class Option(val value: String, val label: String)
 data class Widget(val page: Int, val rect: PdfRect, val hidden: Boolean)
