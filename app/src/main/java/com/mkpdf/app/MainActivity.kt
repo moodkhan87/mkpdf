@@ -28,6 +28,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import java.text.DateFormat
+import java.util.Date
 
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
@@ -115,6 +119,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var organizeOpen by remember { mutableStateOf(false) }
     var organizePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     var organizeMode by remember { mutableStateOf("") }
+    var clearHistoryAsk by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -220,13 +225,41 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         if (!organizeOpen && searchOpen && ui.query.isNotBlank())
             Text("${if (ui.selectedHit >= 0) ui.selectedHit + 1 else 0} / ${ui.hits.size} matches${if (ui.searching) " · searching…" else ""}", Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         if (doc == null) {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Open a PDF or create a blank document.", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = { open.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Open") }
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(onClick = { combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Combine files") }
+                    OutlinedButton(onClick = { combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Combine files") }
+                }
+                if (ui.recents.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("No recent files yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent files", Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { clearHistoryAsk = true }, enabled = !ui.busy) { Text("Clear history") }
+                    }
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                        items(ui.recents, key = { it.uri }) { entry ->
+                            Row(Modifier.fillMaxWidth().clickable(enabled = !ui.busy) { vm.openRecent(entry) }
+                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyLarge)
+                                    Text(recentSubtitle(entry), style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = { vm.forgetRecent(entry) }) {
+                                    Icon(MkIcons.Close, "Remove from history")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else if (organizeOpen) {
@@ -252,6 +285,12 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         text = { Text("Save a copy first if you need these edits. Continuing replaces the single local recovery slot.") },
         confirmButton = { TextButton(onClick = { val action = discardAction; discardAction = null; action?.invoke() }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { discardAction = null }) { Text("Cancel") } })
+    if (clearHistoryAsk) AlertDialog(
+        onDismissRequest = { clearHistoryAsk = false },
+        title = { Text("Clear recent files history?") },
+        text = { Text("This removes the list only. Your files will not be deleted.") },
+        confirmButton = { TextButton(onClick = { clearHistoryAsk = false; vm.clearHistory() }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { clearHistoryAsk = false }) { Text("Cancel") } })
     if (closeAsk) AlertDialog(onDismissRequest = { closeAsk = false; exitAfter = false }, title = { Text(if (exitAfter) "Exit MKpdf?" else "Close file?") },
         text = {
             Column {
@@ -424,4 +463,10 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             }
         )
     }
+}
+/** "Dec 7, 2026, 10:52 · 0.56 MB" — date of last opening plus the size reported by SAF. */
+private fun recentSubtitle(entry: RecentFile): String {
+    val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    val date = fmt.format(Date(entry.openedAt))
+    return if (entry.size > 0) "$date · ${"%.2f".format(entry.size / 1048576.0)} MB" else date
 }

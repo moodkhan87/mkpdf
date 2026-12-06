@@ -31,7 +31,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     /** True when the open document started life encrypted and is now an unprotected working copy. */
     private var decryptedCopy = false
 
-    init { perform {repo.run {init()};_ui.update {it.copy(recoveryAvailable=repo.saf.recovery.isFile)}} }
+    init { perform {repo.run {init();_ui.update {it.copy(recoveryAvailable=saf.recovery.isFile,recents=saf.recents())}}} }
     fun dismissError() {_ui.update {it.copy(error=null)}}
     fun dismissMessage() {_ui.update {it.copy(message=null)}}
 
@@ -84,7 +84,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 finally {file.delete()}
             }
             decryptedCopy=false;replace(value);sourceUri=uri
-            _ui.update { it.copy(passwordUri = null) }
+            _ui.update { it.copy(passwordUri = null, recents = repo.saf.recents()) }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (msg == "PASSWORD_REQUIRED" || msg == "WRONG_PASSWORD") {
@@ -93,7 +93,35 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         }
     }
 
-    fun reopenRecent() {repo.saf.recent()?.let(::open)}
+    /** Open a file from the home-screen history. If it can no longer be read, drop the entry. */
+    fun openRecent(entry: RecentFile) {
+        val uri = runCatching { Uri.parse(entry.uri) }.getOrNull() ?: return
+        viewModelScope.launch {
+            val readable = repo.run { runCatching { saf.stage(uri) }.isSuccess }
+            if (!readable) {
+                repo.run { saf.removeRecent(entry.uri) }
+                _ui.update { it.copy(recents = repo.saf.recents(), message = "That file is no longer available. It was removed from the list.") }
+                return@launch
+            }
+            open(uri)
+        }
+    }
+
+    /** Forget one history entry. Never deletes the file. */
+    fun forgetRecent(entry: RecentFile) {
+        viewModelScope.launch {
+            repo.run { saf.removeRecent(entry.uri) }
+            _ui.update { it.copy(recents = repo.saf.recents()) }
+        }
+    }
+
+    /** Forget the whole history. Never deletes any file. */
+    fun clearHistory() {
+        viewModelScope.launch {
+            repo.run { saf.clearRecents() }
+            _ui.update { it.copy(recents = repo.saf.recents(), message = "Recent files history cleared. Your files were not deleted.") }
+        }
+    }
 
     fun recover()=perform {
         val d=repo.run {call("open",null,"path" to saf.recovery.absolutePath,"name" to "Recovered.pdf")}

@@ -12,6 +12,7 @@ data class Hit(val page: Int, val start: Int, val rects: List<PdfRect>)
 data class PdfLink(val page: Int, val rect: PdfRect, val kind: String, val target: String)
 /** One page's slice of a selection. A selection may cover several pages. */
 data class TextSelection(val page: Int, val start: Int, val end: Int, val text: String, val rects: List<PdfRect>)
+
 data class TextLine(val index: Int, val text: String, val editable: Boolean)
 data class Option(val value: String, val label: String)
 data class Widget(val page: Int, val rect: PdfRect, val hidden: Boolean)
@@ -23,7 +24,8 @@ data class UiState(val doc: Document? = null, val busy: Boolean = false, val err
     val searching: Boolean = false, val selectedHit: Int = -1, val fields: List<FormField> = emptyList(),
     val lines: List<TextLine> = emptyList(), val recoveryAvailable: Boolean = false,
     val passwordUri: Uri? = null, val links: List<PdfLink> = emptyList(),
-    val selection: List<TextSelection> = emptyList())
+    val selection: List<TextSelection> = emptyList(),
+    val recents: List<RecentFile> = emptyList())
 
 fun obj(vararg values: Pair<String, Any?>) = JSONObject().apply {
     values.forEach { (k,v) -> put(k, when(v) { null -> JSONObject.NULL; is List<*> -> JSONArray(v); else -> v }) }

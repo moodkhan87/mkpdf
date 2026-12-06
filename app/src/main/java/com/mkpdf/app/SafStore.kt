@@ -23,21 +23,80 @@ class SafStore(private val context: Context) {
     val recovery get() = File(root,"recovery.pdf")
     private val resolver get() = context.contentResolver
     private val prefs = context.getSharedPreferences("documents",Context.MODE_PRIVATE)
+    // ---------------------------------------------------------------------
+    // Recent files. A list of up to 15 persistable grants, newest first.
+    // A grant is released only when its file leaves the list or history is cleared.
+    // The actual files on disk are NEVER touched here.
+    // ---------------------------------------------------------------------
+    private val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    private val maxRecents = 15
+
     fun persistRead(uri: Uri) {
-        val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         // Try read+write first; some providers only allow read, and some do not support persistence at all.
-        try { resolver.takePersistableUriPermission(uri,readWrite) }
+        try { resolver.takePersistableUriPermission(uri, readWrite) }
         catch (_: SecurityException) {
-            try { resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            try { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             catch (_: SecurityException) { /* This provider remains usable for this session. */ }
         }
-        val previous=prefs.getString("recent",null)?.let(Uri::parse)
-        if(previous!=null && previous!=uri) {
-            try {resolver.releasePersistableUriPermission(previous,readWrite)} catch (_:SecurityException) {}
-        }
-        prefs.edit().putString("recent",uri.toString()).apply()
+        val list = recents().filter { it.uri != uri.toString() }.toMutableList()
+        list.add(0, RecentFile(uri.toString(), name(uri), System.currentTimeMillis(), size(uri)))
+        // Anything pushed past the limit loses its grant.
+        list.drop(maxRecents).forEach { release(it.uri) }
+        saveRecents(list.take(maxRecents))
     }
-    fun recent(): Uri? = prefs.getString("recent",null)?.let(Uri::parse)
+
+    fun recents(): List<RecentFile> {
+        val raw = prefs.getString("recents", null) ?: return migrateOldRecent()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                RecentFile(o.getString("uri"), o.getString("name"), o.getLong("openedAt"), o.optLong("size", 0L))
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** Older builds stored a single "recent" Uri. Keep it as the first entry once. */
+    private fun migrateOldRecent(): List<RecentFile> {
+        val old = prefs.getString("recent", null) ?: return emptyList()
+        val uri = runCatching { Uri.parse(old) }.getOrNull() ?: return emptyList()
+        val one = listOf(RecentFile(old, runCatching { name(uri) }.getOrDefault("Document.pdf"), System.currentTimeMillis(), runCatching { size(uri) }.getOrDefault(0L)))
+        saveRecents(one)
+        prefs.edit().remove("recent").apply()
+        return one
+    }
+
+    private fun saveRecents(list: List<RecentFile>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(org.json.JSONObject().put("uri", it.uri).put("name", it.name).put("openedAt", it.openedAt).put("size", it.size)) }
+        prefs.edit().putString("recents", arr.toString()).apply()
+    }
+
+    private fun release(uri: String) {
+        val u = runCatching { Uri.parse(uri) }.getOrNull() ?: return
+        try { resolver.releasePersistableUriPermission(u, readWrite) } catch (_: SecurityException) {}
+        try { resolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+    }
+
+    /** Forget one entry. The file itself is not deleted. */
+    fun removeRecent(uri: String) {
+        val list = recents()
+        saveRecents(list.filter { it.uri != uri })
+        release(uri)
+    }
+
+    /** Forget the whole history. The files themselves are not deleted. */
+    fun clearRecents() {
+        recents().forEach { release(it.uri) }
+        saveRecents(emptyList())
+    }
+
+    /** File size in bytes, or 0 when the provider does not report it. Does not open the file. */
+    fun size(uri: Uri): Long = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
     fun name(uri: Uri): String = resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
         if(c.moveToFirst()) c.getString(0) else null
     } ?: "Document.pdf"
