@@ -291,7 +291,11 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
                 finally {file.delete()}
             }
             decryptedCopy=false;replace(value);sourceUri=null
-            _ui.update { it.copy(passwordUri = null) }
+            // Files handed over by other apps (WhatsApp, email) normally get a temporary grant only.
+            // Try to keep a permanent one so the file can be reopened from Recent files; providers
+            // that refuse persistence simply leave the file out of the list.
+            runCatching { repo.saf.persistRead(uri) }
+            _ui.update { it.copy(passwordUri = null, recents = repo.saf.recents()) }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (msg == "PASSWORD_REQUIRED" || msg == "WRONG_PASSWORD") {
