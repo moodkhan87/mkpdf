@@ -125,5 +125,9 @@ class SafStore(private val context: Context) {
         return DocumentsContract.createDocument(resolver,parent,mime,name)
             ?: throw IOException("Provider could not create $name")
     }
+    /** True when Android holds a persistable grant for this Uri (survives app restarts). */
+    fun hasGrant(uri: Uri): Boolean = runCatching {
+        resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+    }.getOrDefault(false)
     fun cleanInputs() {root.listFiles()?.filter { it.name.startsWith("input-") }?.forEach {it.delete()} }
 }
