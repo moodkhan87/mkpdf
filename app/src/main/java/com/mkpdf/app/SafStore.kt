@@ -21,6 +21,10 @@ class OpenPdfWithWrite : ActivityResultContracts.OpenDocument() {
 class SafStore(private val context: Context) {
     val root = File(context.filesDir,"workspace").apply { mkdirs() }
     val recovery get() = File(root,"recovery.pdf")
+    /** Private copies of files handed over by other apps, so they can be reopened later. */
+    val recentDir = File(root, "recent").apply { mkdirs() }
+    private val maxCacheBytes = 100L * 1024 * 1024      // 100 MB total
+    private val maxAgeMillis = 30L * 24 * 60 * 60 * 1000 // 30 days unused
     private val resolver get() = context.contentResolver
     private val prefs = context.getSharedPreferences("documents",Context.MODE_PRIVATE)
     // ---------------------------------------------------------------------
@@ -78,17 +82,28 @@ class SafStore(private val context: Context) {
         try { resolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
     }
 
-    /** Forget one entry. The file itself is not deleted. */
+    /** Forget one entry. Deletes only MKpdf's own private copy, never the user's file. */
     fun removeRecent(uri: String) {
-        val list = recents()
-        saveRecents(list.filter { it.uri != uri })
+        saveRecents(recents().filter { it.uri != uri })
         release(uri)
+        deleteLocalCopy(uri)
     }
 
-    /** Forget the whole history. The files themselves are not deleted. */
+    /** Refresh the last-opened time so frequently used files stay in the cache. */
+    fun touchRecent(uri: String) {
+        saveRecents(recents().map { if (it.uri == uri) it.copy(openedAt = System.currentTimeMillis()) else it }
+            .sortedByDescending { it.openedAt })
+    }
+
+    /** Forget the whole history. Deletes only MKpdf's own private copies. */
     fun clearRecents() {
-        recents().forEach { release(it.uri) }
+        recents().forEach { release(it.uri); deleteLocalCopy(it.uri) }
         saveRecents(emptyList())
+    }
+
+    private fun deleteLocalCopy(uri: String) {
+        if (!uri.startsWith("file://")) return
+        runCatching { File(Uri.parse(uri).path ?: return).delete() }
     }
 
     /** File size in bytes, or 0 when the provider does not report it. Does not open the file. */
@@ -97,6 +112,40 @@ class SafStore(private val context: Context) {
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         } ?: 0L
     }.getOrDefault(0L)
+    /** Keep a private copy of an externally opened file and list it. Returns its file Uri, or null. */
+    fun rememberExternal(staged: File, name: String): String? {
+        val dest = File(recentDir, "${UUID.randomUUID()}.pdf")
+        return try {
+            staged.copyTo(dest, overwrite = true)
+            val uri = Uri.fromFile(dest).toString()
+            val list = recents().toMutableList()
+            list.add(0, RecentFile(uri, name, System.currentTimeMillis(), dest.length()))
+            list.drop(maxRecents).forEach { release(it.uri); deleteLocalCopy(it.uri) }
+            saveRecents(list.take(maxRecents))
+            trimCache()
+            uri
+        } catch (_: Exception) { dest.delete(); null }
+    }
+
+    /** Drop entries older than 30 days, then oldest ones until the cache fits 100 MB. */
+    fun trimCache() {
+        val now = System.currentTimeMillis()
+        var list = recents()
+        val stale = list.filter { it.uri.startsWith("file://") && now - it.openedAt > maxAgeMillis }
+        if (stale.isNotEmpty()) {
+            stale.forEach { deleteLocalCopy(it.uri) }
+            list = list.filterNot { s -> stale.any { it.uri == s.uri } }
+        }
+        var total = list.filter { it.uri.startsWith("file://") }.sumOf { it.size }
+        val mutable = list.toMutableList()
+        while (total > maxCacheBytes && mutable.isNotEmpty()) {
+            val oldest = mutable.filter { it.uri.startsWith("file://") }.minByOrNull { it.openedAt } ?: break
+            total -= oldest.size
+            deleteLocalCopy(oldest.uri)
+            mutable.remove(oldest)
+        }
+        saveRecents(mutable)
+    }
     fun name(uri: Uri): String = resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
         if(c.moveToFirst()) c.getString(0) else null
     } ?: "Document.pdf"
@@ -130,4 +179,9 @@ class SafStore(private val context: Context) {
         resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
     }.getOrDefault(false)
     fun cleanInputs() {root.listFiles()?.filter { it.name.startsWith("input-") }?.forEach {it.delete()} }
+    /** Remove private copies that no longer belong to any history entry. */
+    fun cleanOrphanCopies() {
+        val keep = recents().mapNotNull { runCatching { Uri.parse(it.uri).path }.getOrNull() }.toSet()
+        recentDir.listFiles()?.filter { it.absolutePath !in keep }?.forEach { it.delete() }
+    }
 }

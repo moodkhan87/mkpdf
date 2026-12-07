@@ -31,7 +31,7 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     /** True when the open document started life encrypted and is now an unprotected working copy. */
     private var decryptedCopy = false
 
-    init { perform {repo.run {init();_ui.update {it.copy(recoveryAvailable=saf.recovery.isFile,recents=saf.recents())}}} }
+    init { perform {repo.run {init();saf.trimCache();saf.cleanOrphanCopies();_ui.update {it.copy(recoveryAvailable=saf.recovery.isFile,recents=saf.recents())}}} }
     fun dismissError() {_ui.update {it.copy(error=null)}}
     fun dismissMessage() {_ui.update {it.copy(message=null)}}
 
@@ -93,18 +93,21 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         }
     }
 
-    /** Open a file from the home-screen history. If it can no longer be read, drop the entry. */
+    /** Open a file from the home-screen history. Private copies open directly; SAF entries need their grant. */
     fun openRecent(entry: RecentFile) {
         val uri = runCatching { Uri.parse(entry.uri) }.getOrNull() ?: return
-        viewModelScope.launch {
-            val readable = repo.run { runCatching { saf.stage(uri) }.isSuccess }
-            if (!readable) {
-                repo.run { saf.removeRecent(entry.uri) }
-                _ui.update { it.copy(recents = repo.saf.recents(), message = "That file is no longer available. It was removed from the list.") }
-                return@launch
+        if (entry.uri.startsWith("file://")) {
+            val f = File(uri.path ?: return)
+            if (!f.isFile) { forgetRecent(entry); return }
+            perform {
+                val value = repo.run { call("open", null, "path" to f.absolutePath, "name" to entry.name) }
+                decryptedCopy = false; replace(value); sourceUri = null
+                repo.saf.touchRecent(entry.uri)
+                _ui.update { it.copy(recents = repo.saf.recents()) }
             }
-            open(uri)
+            return
         }
+        open(uri)
     }
 
     /** Forget one history entry. Never deletes the file. */
@@ -282,22 +285,19 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         }
     }
 
-    /** Open a PDF that another app handed to MKpdf (WhatsApp, email, downloads). Save always asks for a new file. */
+    /** Open a PDF another app handed to MKpdf. A private copy is kept so it can be reopened from Recent files. */
     fun openExternal(uri:Uri)=perform {
         try {
             val value=repo.run {
                 val (name,file)=saf.stage(uri)
-                try {call("open",null,"path" to file.absolutePath,"name" to name)}
-                finally {file.delete()}
+                try {
+                    val d=call("open",null,"path" to file.absolutePath,"name" to name)
+                    // Other apps grant only temporary access, so keep our own copy for the history list.
+                    saf.rememberExternal(file,name)
+                    d
+                } finally {file.delete()}
             }
             decryptedCopy=false;replace(value);sourceUri=null
-            // Files handed over by other apps (WhatsApp, email) normally get a temporary grant only.
-            // Try to keep a permanent one so the file can be reopened from Recent files; providers
-            // that refuse persistence simply leave the file out of the list.
-   // Only list the file when Android actually kept a permanent grant for it.
-            // Otherwise it would appear in Recent files and fail on the next launch.
-            val persisted = repo.saf.hasGrant(uri)
-            if (persisted) runCatching { repo.saf.persistRead(uri) }
             _ui.update { it.copy(passwordUri = null, recents = repo.saf.recents()) }
         } catch (e: Exception) {
             val msg = e.message ?: ""
