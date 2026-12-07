@@ -36,12 +36,20 @@ import java.util.Date
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
     private var externalUri by mutableStateOf<Uri?>(null)
-    private fun handleViewIntent(i: android.content.Intent?) {
+private fun handleViewIntent(i: android.content.Intent?) {
         if (i?.action != android.content.Intent.ACTION_VIEW) return
         val uri = i.data ?: return
+        // Take the persistable grant NOW, while the incoming Intent still carries its flags.
+        // Asking later (from a bare Uri) is rejected, which is why externally opened files
+        // used to disappear from Recent files after a restart.
+        val flags = i.flags and (android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (flags != 0) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+        }
         externalUri = uri
         i.action = null
-    }
+}
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
