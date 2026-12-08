@@ -36,16 +36,16 @@ class SafStore(private val context: Context) {
     private val maxRecents = 15
 
     fun persistRead(uri: Uri) {
-        // Try read+write first; some providers only allow read, and some do not support persistence at all.
         try { resolver.takePersistableUriPermission(uri, readWrite) }
         catch (_: SecurityException) {
             try { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             catch (_: SecurityException) { /* This provider remains usable for this session. */ }
         }
-        val list = recents().filter { it.uri != uri.toString() }.toMutableList()
-        list.add(0, RecentFile(uri.toString(), name(uri), System.currentTimeMillis(), size(uri)))
-        // Anything pushed past the limit loses its grant.
-        list.drop(maxRecents).forEach { release(it.uri) }
+        val key = uri.toString()
+        val n = name(uri); val s = size(uri)
+        val list = dedupe(recents(), n, s, key).toMutableList()
+        list.add(0, RecentFile(key, n, System.currentTimeMillis(), s))
+        list.drop(maxRecents).forEach { release(it.uri); deleteLocalCopy(it.uri) }
         saveRecents(list.take(maxRecents))
     }
 
@@ -81,6 +81,14 @@ class SafStore(private val context: Context) {
         try { resolver.releasePersistableUriPermission(u, readWrite) } catch (_: SecurityException) {}
         try { resolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
     }
+    /** Drop older entries that point to the same document (same name and size), removing their private copies. */
+    private fun dedupe(list: List<RecentFile>, name: String, size: Long, keepUri: String): List<RecentFile> =
+        list.filter {
+            if (it.uri == keepUri) return@filter true
+            val same = it.name == name && (size <= 0L || it.size <= 0L || it.size == size)
+            if (same) { release(it.uri); deleteLocalCopy(it.uri) }
+            !same
+        }
 
     /** Forget one entry. Deletes only MKpdf's own private copy, never the user's file. */
     fun removeRecent(uri: String) {
@@ -112,14 +120,20 @@ class SafStore(private val context: Context) {
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         } ?: 0L
     }.getOrDefault(0L)
-    /** Keep a private copy of an externally opened file and list it. Returns its file Uri, or null. */
+    /** Keep ONE private copy per document. Re-opening the same file refreshes its entry instead of duplicating it. */
     fun rememberExternal(staged: File, name: String): String? {
+        val size = staged.length()
+        val existing = recents().firstOrNull {
+            it.uri.startsWith("file://") && it.name == name && it.size == size &&
+            runCatching { File(Uri.parse(it.uri).path ?: "").isFile }.getOrDefault(false)
+        }
+        if (existing != null) { touchRecent(existing.uri); return existing.uri }
         val dest = File(recentDir, "${UUID.randomUUID()}.pdf")
         return try {
             staged.copyTo(dest, overwrite = true)
             val uri = Uri.fromFile(dest).toString()
-            val list = recents().toMutableList()
-            list.add(0, RecentFile(uri, name, System.currentTimeMillis(), dest.length()))
+            val list = dedupe(recents(), name, size, uri).toMutableList()
+            list.add(0, RecentFile(uri, name, System.currentTimeMillis(), size))
             list.drop(maxRecents).forEach { release(it.uri); deleteLocalCopy(it.uri) }
             saveRecents(list.take(maxRecents))
             trimCache()

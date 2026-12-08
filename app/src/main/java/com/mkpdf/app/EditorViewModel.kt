@@ -107,7 +107,15 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
             }
             return
         }
-        open(uri)
+        viewModelScope.launch {
+            while (_ui.value.busy) delay(40)
+            open(uri)
+            while (_ui.value.busy) delay(40)
+            if (_ui.value.doc != null) {
+                repo.run { saf.touchRecent(entry.uri) }
+                _ui.update { it.copy(recents = repo.saf.recents()) }
+            }
+        }
     }
 
     /** Forget one history entry. Never deletes the file. */
