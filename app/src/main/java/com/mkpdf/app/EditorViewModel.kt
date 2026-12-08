@@ -31,7 +31,12 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     /** True when the open document started life encrypted and is now an unprotected working copy. */
     private var decryptedCopy = false
 
-    init { perform {repo.run {init();saf.trimCache();saf.cleanOrphanCopies();_ui.update {it.copy(recoveryAvailable=saf.recovery.isFile,recents=saf.recents())}}} }
+    init { perform {repo.run {
+        init()
+        runCatching { saf.trimCache() }
+        runCatching { saf.cleanOrphanCopies() }
+        _ui.update {it.copy(recoveryAvailable=saf.recovery.isFile,recents=runCatching { saf.recents() }.getOrDefault(emptyList()))}
+    }} }
     fun dismissError() {_ui.update {it.copy(error=null)}}
     fun dismissMessage() {_ui.update {it.copy(message=null)}}
 

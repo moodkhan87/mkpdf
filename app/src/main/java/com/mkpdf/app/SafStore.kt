@@ -50,14 +50,21 @@ class SafStore(private val context: Context) {
     }
 
     fun recents(): List<RecentFile> {
-        val raw = prefs.getString("recents", null) ?: return migrateOldRecent()
+        val raw = prefs.getString("recents", null) ?: return runCatching { migrateOldRecent() }.getOrDefault(emptyList())
         return try {
             val arr = org.json.JSONArray(raw)
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                RecentFile(o.getString("uri"), o.getString("name"), o.getLong("openedAt"), o.optLong("size", 0L))
+            val out = mutableListOf<RecentFile>()
+            val seen = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val u = o.getString("uri")
+                if (seen.add(u)) out.add(RecentFile(u, o.getString("name"), o.getLong("openedAt"), o.optLong("size", 0L)))
             }
-        } catch (_: Exception) { emptyList() }
+            out
+        } catch (_: Exception) {
+            prefs.edit().remove("recents").apply()   // corrupt store: start clean instead of crashing
+            emptyList()
+        }
     }
 
     /** Older builds stored a single "recent" Uri. Keep it as the first entry once. */
@@ -82,13 +89,15 @@ class SafStore(private val context: Context) {
         try { resolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
     }
     /** Drop older entries that point to the same document (same name and size), removing their private copies. */
-    private fun dedupe(list: List<RecentFile>, name: String, size: Long, keepUri: String): List<RecentFile> =
-        list.filter {
-            if (it.uri == keepUri) return@filter true
-            val same = it.name == name && (size <= 0L || it.size <= 0L || it.size == size)
-            if (same) { release(it.uri); deleteLocalCopy(it.uri) }
-            !same
+    private fun dedupe(list: List<RecentFile>, name: String, size: Long, keepUri: String): List<RecentFile> {
+        val kept = mutableListOf<RecentFile>()
+        for (e in list) {
+            val sameDoc = e.uri != keepUri && e.name == name &&
+                (size <= 0L || e.size <= 0L || e.size == size)
+            if (sameDoc) { release(e.uri); deleteLocalCopy(e.uri) } else kept.add(e)
         }
+        return kept
+    }
 
     /** Forget one entry. Deletes only MKpdf's own private copy, never the user's file. */
     fun removeRecent(uri: String) {
