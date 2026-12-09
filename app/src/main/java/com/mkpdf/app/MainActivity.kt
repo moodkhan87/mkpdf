@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import java.text.DateFormat
 import java.util.Date
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
 
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
@@ -128,6 +130,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var organizePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     var organizeMode by remember { mutableStateOf("") }
     var clearHistoryAsk by remember { mutableStateOf(false) }
+    var fabOpen by remember { mutableStateOf(false) }
+    var openForOrganize by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -140,6 +144,10 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     }
 
     val open = rememberLauncherForActivityResult(OpenPdfWithWrite()) { it?.let(vm::open) }
+    // Same picker, but the file is routed straight to the Organize screen once it opens.
+    val openToOrganize = rememberLauncherForActivityResult(OpenPdfWithWrite()) { uri ->
+        if (uri == null) openForOrganize = false else { openForOrganize = true; vm.open(uri) }
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { if (it == null) { closeAfterSave = false; exiting = false } else vm.saveAs(it) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importPdf(uri, importAt, importPages) } }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importImage(uri, imagePage, imageRect, imageAsPage) } }
@@ -161,13 +169,17 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     }
 
     LaunchedEffect(doc?.handle) { if (doc != null) listState.scrollToItem(0) }
+    LaunchedEffect(doc?.handle, openForOrganize) {
+        if (doc != null && openForOrganize) { openForOrganize = false; organizeOpen = true }
+    }
     LaunchedEffect(ui.selectedHit, ui.hits) { ui.hits.getOrNull(ui.selectedHit)?.let { listState.animateScrollToItem(it.page) } }
     LaunchedEffect(searchOpen) { if (searchOpen) searchFocus.requestFocus() }
     LaunchedEffect(external, ui.busy) {
         val uri = external
         if (uri != null && !ui.busy) { onExternalHandled(); replaceSafely { vm.openExternal(uri) } }
     }
-    BackHandler(enabled = !organizeOpen && (doc != null || searchOpen)) { if (searchOpen) closeSearch() else requestClose() }
+    BackHandler(enabled = fabOpen) { fabOpen = false }
+    BackHandler(enabled = !fabOpen && !organizeOpen && (doc != null || searchOpen)) { if (searchOpen) closeSearch() else requestClose() }
     LaunchedEffect(closeAfterSave, doc?.dirty, ui.busy, ui.error) {
         if (closeAfterSave && ui.error != null) closeAfterSave = false
         else if (closeAfterSave && doc != null && !doc.dirty && !ui.busy) { closeAfterSave = false; vm.closeDocument() }
@@ -233,40 +245,60 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         if (!organizeOpen && searchOpen && ui.query.isNotBlank())
             Text("${if (ui.selectedHit >= 0) ui.selectedHit + 1 else 0} / ${ui.hits.size} matches${if (ui.searching) " · searching…" else ""}", Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         if (doc == null) {
-            Column(Modifier.weight(1f).fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { open.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Open") }
-                    OutlinedButton(onClick = { combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }, enabled = !ui.busy) { Text("Combine files") }
-                }
-                if (ui.recents.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("No recent files yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("Recent files", Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { clearHistoryAsk = true }, enabled = !ui.busy) { Text("Clear history") }
-                    }
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                        items(ui.recents, key = { it.uri }) { entry ->
-                            Row(Modifier.fillMaxWidth().clickable(enabled = !ui.busy) { vm.openRecent(entry) }
-                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodyLarge)
-                                    Text(recentSubtitle(entry), style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(onClick = { vm.forgetRecent(entry) }) {
-                                    Icon(MkIcons.Close, "Remove from history")
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Column(Modifier.fillMaxSize()) {
+                    if (ui.recents.isEmpty()) {
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text("No recent files yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Recent files", Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { clearHistoryAsk = true }, enabled = !ui.busy) { Text("Clear history") }
+                        }
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = 88.dp)) {
+                            items(ui.recents, key = { it.uri }) { entry ->
+                                Row(Modifier.fillMaxWidth().clickable(enabled = !ui.busy) { vm.openRecent(entry) }
+                                    .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodyLarge)
+                                        Text(recentSubtitle(entry), style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { vm.forgetRecent(entry) }) {
+                                        Icon(MkIcons.Close, "Remove from history")
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+                // Floating menu: only on the home screen, in the theme's primary colour.
+                Column(Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (fabOpen) {
+                        FabOption("Organize") { fabOpen = false; openToOrganize.launch(arrayOf("application/pdf")) }
+                        FabOption("Combine files") { fabOpen = false; combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }
+                        FabOption("Open") { fabOpen = false; open.launch(arrayOf("application/pdf")) }
+                    }
+                    Button(
+                        onClick = { fabOpen = !fabOpen },
+                        enabled = !ui.busy,
+                        shape = RoundedCornerShape(28.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                        modifier = Modifier.shadow(6.dp, RoundedCornerShape(28.dp))
+                    ) {
+                        Icon(if (fabOpen) MkIcons.Close else MkIcons.Menu,
+                            if (fabOpen) "Close menu" else "Menu", Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (fabOpen) "Close" else "Menu")
                     }
                 }
             }
@@ -477,4 +509,15 @@ private fun recentSubtitle(entry: RecentFile): String {
     val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
     val date = fmt.format(Date(entry.openedAt))
     return if (entry.size > 0) "$date · ${"%.2f".format(entry.size / 1048576.0)} MB" else date
+}
+/** One action revealed above the floating Menu button, in the same primary colour. */
+@Composable
+private fun FabOption(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+        modifier = Modifier.shadow(4.dp, RoundedCornerShape(24.dp))
+    ) { Text(label, style = MaterialTheme.typography.labelLarge) }
 }
