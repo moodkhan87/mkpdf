@@ -139,6 +139,42 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         }
     }
 
+    /** Share a history file as-is, without opening it in the engine. */
+    fun shareRecent(entry: RecentFile) {
+        val ctx = getApplication<Application>()
+        perform {
+            val src = repo.run { saf.fileOf(entry) } ?: throw IllegalStateException("That file is no longer available.")
+            try {
+                val copy = PrintHelper.copyForShare(ctx, src, entry.name)
+                PrintHelper.share(ctx, copy)
+            } finally { if (!entry.uri.startsWith("file://")) src.delete() }
+        }
+    }
+
+    /** Print a history file as-is. Page count is left unknown so the print service reads it. */
+    fun printRecent(entry: RecentFile) {
+        val ctx = getApplication<Application>()
+        perform {
+            val src = repo.run { saf.fileOf(entry) } ?: throw IllegalStateException("That file is no longer available.")
+            try {
+                val copy = PrintHelper.copyForShare(ctx, src, entry.name)
+                PrintHelper.print(ctx, copy, entry.name, android.print.PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+            } finally { if (!entry.uri.startsWith("file://")) src.delete() }
+        }
+    }
+
+    /** Collect properties from SAF only; never opens the document. */
+    fun loadProperties(entry: RecentFile) {
+        perform {
+            val uri = runCatching { Uri.parse(entry.uri) }.getOrNull()
+            val mod = if (uri != null && !entry.uri.startsWith("file://")) repo.run { saf.modified(uri) } else 0L
+            val loc = repo.run { saf.location(entry) }
+            _ui.update { it.copy(properties = FileProperties(entry.name, entry.size, entry.openedAt, mod, loc)) }
+        }
+    }
+
+    fun dismissProperties() { _ui.update { it.copy(properties = null) } }
+
     fun recover()=perform {
         val d=repo.run {call("open",null,"path" to saf.recovery.absolutePath,"name" to "Recovered.pdf")}
         replace(d);sourceUri=null;_ui.update {it.copy(recoveryAvailable=false)}

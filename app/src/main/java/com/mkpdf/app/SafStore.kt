@@ -129,6 +129,36 @@ class SafStore(private val context: Context) {
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         } ?: 0L
     }.getOrDefault(0L)
+    /** Last-modified time reported by the provider, or 0. Does not open the file. */
+    fun modified(uri: Uri): Long = runCatching {
+        resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
+
+    /** Human-readable location of a history entry, without opening the file. */
+    fun location(entry: RecentFile): String {
+        if (entry.uri.startsWith("file://")) return "MKpdf private copy (from another app)"
+        val u = runCatching { Uri.parse(entry.uri) }.getOrNull() ?: return "Unknown"
+        return runCatching {
+            val id = DocumentsContract.getDocumentId(u)
+            when {
+                id.startsWith("raw:") -> id.removePrefix("raw:")
+                id.contains(':') -> id.substringAfter(':').ifBlank { u.authority ?: "Unknown" }
+                else -> u.authority ?: "Unknown"
+            }
+        }.getOrDefault(u.authority ?: "Unknown")
+    }
+
+    /** The file behind a history entry, for sharing or printing without opening it in the engine. */
+    fun fileOf(entry: RecentFile): File? {
+        if (entry.uri.startsWith("file://")) {
+            val f = runCatching { File(Uri.parse(entry.uri).path ?: return null) }.getOrNull()
+            return f?.takeIf { it.isFile }
+        }
+        val u = runCatching { Uri.parse(entry.uri) }.getOrNull() ?: return null
+        return runCatching { stage(u).second }.getOrNull()
+    }
     /** Keep ONE private copy per document. Re-opening the same file refreshes its entry instead of duplicating it. */
     fun rememberExternal(staged: File, name: String): String? {
         val size = staged.length()

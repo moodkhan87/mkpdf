@@ -14,6 +14,8 @@ data class PdfLink(val page: Int, val rect: PdfRect, val kind: String, val targe
 data class TextSelection(val page: Int, val start: Int, val end: Int, val text: String, val rects: List<PdfRect>)
 /** One entry in the home-screen history. Only files opened through the in-app picker are listed. */
 data class RecentFile(val uri: String, val name: String, val openedAt: Long, val size: Long)
+/** Properties shown for a recent file. Collected from SAF without opening the document. */
+data class FileProperties(val name: String, val size: Long, val openedAt: Long, val modifiedAt: Long, val location: String)
 data class TextLine(val index: Int, val text: String, val editable: Boolean)
 data class Option(val value: String, val label: String)
 data class Widget(val page: Int, val rect: PdfRect, val hidden: Boolean)
@@ -26,7 +28,8 @@ data class UiState(val doc: Document? = null, val busy: Boolean = false, val err
     val lines: List<TextLine> = emptyList(), val recoveryAvailable: Boolean = false,
     val passwordUri: Uri? = null, val links: List<PdfLink> = emptyList(),
     val selection: List<TextSelection> = emptyList(),
-    val recents: List<RecentFile> = emptyList())
+    val recents: List<RecentFile> = emptyList(),
+    val properties: FileProperties? = null)
 
 fun obj(vararg values: Pair<String, Any?>) = JSONObject().apply {
     values.forEach { (k,v) -> put(k, when(v) { null -> JSONObject.NULL; is List<*> -> JSONArray(v); else -> v }) }

@@ -132,6 +132,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var clearHistoryAsk by remember { mutableStateOf(false) }
     var fabOpen by remember { mutableStateOf(false) }
     var openForOrganize by remember { mutableStateOf(false) }
+    var sheetEntry by remember { mutableStateOf<RecentFile?>(null) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -268,8 +269,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                                         Text(recentSubtitle(entry), style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    IconButton(onClick = { vm.forgetRecent(entry) }) {
-                                        Icon(MkIcons.Close, "Remove from history")
+                                    IconButton(onClick = { sheetEntry = entry }) {
+                                        Icon(MkIcons.MoreVert, "More options")
                                     }
                                 }
                             }
@@ -328,6 +329,38 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         text = { Text("This removes the list only. Your files will not be deleted.") },
         confirmButton = { TextButton(onClick = { clearHistoryAsk = false; vm.clearHistory() }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { clearHistoryAsk = false }) { Text("Cancel") } })
+    sheetEntry?.let { entry ->
+        ModalBottomSheet(onDismissRequest = { sheetEntry = null }) {
+            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                Text(entry.name, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(recentSubtitle(entry), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                SheetAction(MkIcons.Share, "Share") { sheetEntry = null; vm.shareRecent(entry) }
+                SheetAction(MkIcons.Print, "Print") { sheetEntry = null; vm.printRecent(entry) }
+                SheetAction(MkIcons.Info, "Properties") { sheetEntry = null; vm.loadProperties(entry) }
+                SheetAction(MkIcons.Delete, "Remove from history") { sheetEntry = null; vm.forgetRecent(entry) }
+            }
+        }
+    }
+    ui.properties?.let { p ->
+        AlertDialog(
+            onDismissRequest = vm::dismissProperties,
+            title = { Text("Properties") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    PropRow("Name", p.name)
+                    PropRow("Size", if (p.size > 0) "%.2f MB".format(p.size / 1048576.0) else "Unknown")
+                    PropRow("Last opened", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(p.openedAt)))
+                    if (p.modifiedAt > 0) PropRow("Last modified",
+                        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(p.modifiedAt)))
+                    PropRow("Location", p.location)
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::dismissProperties) { Text("OK") } })
+    }
     if (closeAsk) AlertDialog(onDismissRequest = { closeAsk = false; exitAfter = false }, title = { Text(if (exitAfter) "Exit MKpdf?" else "Close file?") },
         text = {
             Column {
@@ -516,4 +549,23 @@ private fun FabOption(label: String, onClick: () -> Unit) {
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
         modifier = Modifier.shadow(4.dp, RoundedCornerShape(24.dp))
     ) { Text(label, style = MaterialTheme.typography.labelLarge) }
+}
+/** One row in the recent-file bottom sheet. */
+@Composable
+private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(20.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** One label/value pair in the Properties dialog. */
+@Composable
+private fun PropRow(label: String, value: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
 }
