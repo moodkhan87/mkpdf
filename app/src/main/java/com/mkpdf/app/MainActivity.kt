@@ -90,6 +90,7 @@ private fun handleViewIntent(i: android.content.Intent?) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) -> Unit, external: Uri?, onExternalHandled: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
