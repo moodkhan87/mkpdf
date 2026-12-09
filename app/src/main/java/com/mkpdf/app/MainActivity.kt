@@ -220,15 +220,12 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                                 item("Edit", doc != null) { vm.loadLines(page); dialog = "lines" }
                                 item("Add Text", doc != null) { dialog = "text" }
                                 item("Add Image", doc != null) { dialog = "image" }
-                                // item("Add Blank Page", doc != null) { dialog = "blank" }
-                                item("Insert Page from PDF", doc != null) { dialog = "import" }
-                                item("Delete Page", doc != null) { dialog = "delete" }
                                 item("Combine files") {
                                     combineItems = if (doc != null) listOf(doc.name to null) else emptyList()
                                     combine.launch(arrayOf("application/pdf"))
                                 }
                                 item("Split files", doc != null) { dialog = "split" }
-                                item("Organize pages", doc != null) { organizeOpen = true }
+                                item("Organize", doc != null) { organizeOpen = true }
                                 item("Print", doc != null) { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } }
                                 item("Send", doc != null) { vm.prepareCopy { file, _, _ -> PrintHelper.share(context, file) } }
                                 item("Exit") { requestExit() }
@@ -426,7 +423,6 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         "import" -> PageInsertDialog("Insert Page from PDF", pageCount, page + 1, "Choose PDF", { dialog = "" }) { after, no ->
             importPages = null; importAt = if (after) no else no - 1; dialog = ""; import.launch(arrayOf("application/pdf"))
         }
-        "delete" -> DeletePagesDialog(pageCount, page + 1, { dialog = "" }) { pages -> dialog = ""; vm.deletePages(pages) }
         "combineOrder" -> CombineOrderDialog(combineItems, { dialog = ""; combineItems = emptyList() },
             { current -> combineItems = current; dialog = ""; combine.launch(arrayOf("application/pdf")) },
             { uris ->
