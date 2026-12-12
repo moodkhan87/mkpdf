@@ -1,4 +1,5 @@
 package com.mkpdf.app
+@file:OptIn(ExperimentalFoundationApi::class)
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
@@ -23,8 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
@@ -55,10 +58,10 @@ fun OrganizeScreen(
     val busy = ui.busy
     val hasSel = selected.isNotEmpty()
     val gridState = rememberLazyGridState()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val reorderableState = rememberReorderableLazyGridState(gridState) { from, to ->
         vm.movePage(from.index, to.index)
-        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
     // Page numbers shift after any edit, so drop the selection (same behaviour as the reference app).
@@ -109,8 +112,8 @@ fun OrganizeScreen(
                         PageThumb(doc, index, vm, selected.contains(index), busy,
                             onToggle = { selected = if (selected.contains(index)) selected - index else selected + index },
                             dragHandle = Modifier.longPressDraggableHandle(
-                                onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-                                onDragStopped = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) }
+                                onDragStarted = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) },
+                                onDragStopped = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
                             ))
                     }
                 }
