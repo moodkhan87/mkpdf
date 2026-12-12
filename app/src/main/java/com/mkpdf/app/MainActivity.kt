@@ -339,8 +339,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
-                SheetAction(MkIcons.Share, "Share") { sheetEntry = null; vm.shareRecent(entry) }
-                SheetAction(MkIcons.Print, "Print") { sheetEntry = null; vm.printRecent(entry) }
+                SheetAction(MkIcons.Share, "Share") { sheetEntry = null; vm.shareRecent(entry) { file -> PrintHelper.share(context, file) } }
+                SheetAction(MkIcons.Print, "Print") { sheetEntry = null; vm.printRecent(entry) { file, name -> PrintHelper.print(context, file, name, android.print.PrintDocumentInfo.PAGE_COUNT_UNKNOWN) } }
                 SheetAction(MkIcons.Info, "Properties") { sheetEntry = null; vm.loadProperties(entry) }
                 SheetAction(MkIcons.Delete, "Remove from history") { sheetEntry = null; vm.forgetRecent(entry) }
             }

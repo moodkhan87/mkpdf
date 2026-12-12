@@ -139,29 +139,20 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         }
     }
 
-    /** Share a history file as-is, without opening it in the engine. */
-    fun shareRecent(entry: RecentFile) {
+/** Prepare a recent file for sharing or printing, then hand the ready copy to the UI. The UI owns the Activity context. */
+    private fun prepareRecent(entry: RecentFile, onReady: (File, String) -> Unit) {
         val ctx = getApplication<Application>()
         perform {
             val src = repo.run { saf.fileOf(entry) } ?: throw IllegalStateException("That file is no longer available.")
             try {
                 val copy = PrintHelper.copyForShare(ctx, src, entry.name)
-                PrintHelper.share(ctx, copy)
+                onReady(copy, entry.name)
             } finally { if (!entry.uri.startsWith("file://")) src.delete() }
         }
     }
 
-    /** Print a history file as-is. Page count is left unknown so the print service reads it. */
-    fun printRecent(entry: RecentFile) {
-        val ctx = getApplication<Application>()
-        perform {
-            val src = repo.run { saf.fileOf(entry) } ?: throw IllegalStateException("That file is no longer available.")
-            try {
-                val copy = PrintHelper.copyForShare(ctx, src, entry.name)
-                PrintHelper.print(ctx, copy, entry.name, android.print.PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
-            } finally { if (!entry.uri.startsWith("file://")) src.delete() }
-        }
-    }
+    fun shareRecent(entry: RecentFile, onReady: (File) -> Unit) = prepareRecent(entry) { file, _ -> onReady(file) }
+    fun printRecent(entry: RecentFile, onReady: (File, String) -> Unit) = prepareRecent(entry, onReady)
 
     /** Collect properties from SAF only; never opens the document. */
     fun loadProperties(entry: RecentFile) {
