@@ -23,6 +23,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyGridState
 
 /**
  * Page organizer: a two-column grid of page thumbnails with multi-selection and a compact
@@ -49,6 +54,12 @@ fun OrganizeScreen(
     val count = doc.pages.size
     val busy = ui.busy
     val hasSel = selected.isNotEmpty()
+    val gridState = rememberLazyGridState()
+    val haptic = LocalHapticFeedback.current
+    val reorderableState = rememberReorderableLazyGridState(gridState) { from, to ->
+        vm.movePage(from.index, to.index)
+        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+    }
 
     // Page numbers shift after any edit, so drop the selection (same behaviour as the reference app).
     LaunchedEffect(doc.generation) { selected = emptySet() }
@@ -85,14 +96,23 @@ fun OrganizeScreen(
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
+            state = gridState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(count = count, key = { "${doc.handle}:$it" }) { index ->
-                PageThumb(doc, index, vm, selected.contains(index), busy) {
-                    selected = if (selected.contains(index)) selected - index else selected + index
+                ReorderableItem(reorderableState, key = "${doc.handle}:$index") { isDragging ->
+                    val elevation = if (isDragging) 8.dp else 0.dp
+                    Surface(shadowElevation = elevation, shape = RoundedCornerShape(4.dp)) {
+                        PageThumb(doc, index, vm, selected.contains(index), busy,
+                            onToggle = { selected = if (selected.contains(index)) selected - index else selected + index },
+                            dragHandle = Modifier.longPressDraggableHandle(
+                                onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                                onDragStopped = { haptic.performHapticFeedback(HapticFeedbackType.GestureEnd) }
+                            ))
+                    }
                 }
             }
         }
@@ -143,7 +163,7 @@ private fun BarAction(label: String, icon: androidx.compose.ui.graphics.vector.I
 }
 
 @Composable
-private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected: Boolean, busy: Boolean, onToggle: () -> Unit) {
+private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected: Boolean, busy: Boolean, onToggle: () -> Unit, dragHandle: Modifier = Modifier) {
     val page = doc.pages[index]
     val density = LocalDensity.current
     var bmp by remember(doc.handle, doc.generation, index) { mutableStateOf<Bitmap?>(null) }
@@ -156,6 +176,7 @@ private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f / ratio)
+                .then(dragHandle)
                 .background(if (isSelected) Color(0xFF4A5560) else Color(0xFF2B2F2E), RoundedCornerShape(4.dp))
                 .clickable(enabled = !busy, onClick = onToggle)
                 .padding(8.dp),

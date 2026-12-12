@@ -583,6 +583,14 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
         perform { publish(repo.run { call("rotate", d, "pages" to pages, "degrees" to degrees) }) }
     }
 
+    /** Move one page to a new position, as one undo step. */
+    fun movePage(from: Int, to: Int) {
+        val d = _ui.value.doc ?: return
+        if (from == to || from < 0 || to < 0 || from >= d.pages.size || to >= d.pages.size) return
+        searchJob?.cancel()
+        perform { publish(repo.run { call("move", d, "page" to from, "to" to to) }) }
+    }
+
     /** Write ONE PDF containing the chosen pages, in document order, into the picked folder. */
     fun extractPages(tree: Uri, pages: List<Int>) {
         val d = _ui.value.doc ?: return
