@@ -53,11 +53,13 @@ fun OrganizeScreen(
     val hasSel = selected.isNotEmpty()
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    var suppressSync by remember { mutableStateOf(false) }
 
     // ---- Local order: updated instantly in onMove so the library sees no flicker. ----
     var localOrder by remember(doc.handle) { mutableStateOf((0 until doc.pages.size).toList()) }
     // Sync from engine when generation changes (after any edit settles).
     LaunchedEffect(doc.handle, doc.generation) {
+        if (suppressSync) { suppressSync = false; return@LaunchedEffect }
         localOrder = (0 until doc.pages.size).toList()
         selected = emptySet()
     }
@@ -72,13 +74,11 @@ fun OrganizeScreen(
 
     val gridState = rememberLazyGridState()
     val reorderableState = rememberReorderableLazyGridState(gridState) { from, to ->
-        // Update local order IMMEDIATELY — before this lambda returns — so the library
-        // sees the new arrangement and does not flicker.
         localOrder = localOrder.toMutableList().apply {
             add(to.index, removeAt(from.index))
         }
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        // Send to engine in the background; generation change will re-sync above.
+        suppressSync = true
         scope.launch { vm.movePage(from.index, to.index) }
     }
 
