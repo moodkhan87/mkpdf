@@ -4,6 +4,7 @@ package com.mkpdf.app
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,25 +22,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.view.HapticFeedbackConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import android.view.HapticFeedbackConstants
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
 
-/**
- * Page organizer: a two-column grid of page thumbnails with multi-selection and a compact
- * action bar (Add / Delete / Extract / Rotate / Export as JPEG). The bar fits the screen width,
- * so no horizontal scrolling is needed. Selection is cleared after every edit because page
- * numbers change.
- */
 @Composable
 fun OrganizeScreen(
     doc: Document, ui: UiState, vm: EditorViewModel,
@@ -55,18 +49,39 @@ fun OrganizeScreen(
     var selected by remember(doc.handle) { mutableStateOf<Set<Int>>(emptySet()) }
     var addMenu by remember { mutableStateOf(false) }
     var deleteAsk by remember { mutableStateOf(false) }
-    val count = doc.pages.size
     val busy = ui.busy
     val hasSel = selected.isNotEmpty()
-    val gridState = rememberLazyGridState()
     val view = LocalView.current
-    val reorderableState = rememberReorderableLazyGridState(gridState) { from, to ->
-        vm.movePage(from.index, to.index)
-        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    val scope = rememberCoroutineScope()
+
+    // ---- Local order: updated instantly in onMove so the library sees no flicker. ----
+    var localOrder by remember(doc.handle) { mutableStateOf((0 until doc.pages.size).toList()) }
+    // Sync from engine when generation changes (after any edit settles).
+    LaunchedEffect(doc.handle, doc.generation) {
+        localOrder = (0 until doc.pages.size).toList()
+        selected = emptySet()
     }
 
-    // Page numbers shift after any edit, so drop the selection (same behaviour as the reference app).
-    LaunchedEffect(doc.generation) { selected = emptySet() }
+    // ---- Bitmap cache: keyed by page identity, survives reorders. ----
+    val bitmapCache = remember(doc.handle) { mutableMapOf<Int, Bitmap>() }
+    // Evict entries for pages that no longer exist.
+    LaunchedEffect(doc.pages.size) {
+        val valid = (0 until doc.pages.size).toSet()
+        bitmapCache.keys.retainAll(valid)
+    }
+
+    val gridState = rememberLazyGridState()
+    val reorderableState = rememberReorderableLazyGridState(gridState) { from, to ->
+        // Update local order IMMEDIATELY — before this lambda returns — so the library
+        // sees the new arrangement and does not flicker.
+        localOrder = localOrder.toMutableList().apply {
+            add(to.index, removeAt(from.index))
+        }
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        // Send to engine in the background; generation change will re-sync above.
+        scope.launch { vm.movePage(from.index, to.index) }
+    }
+
     BackHandler { onBack() }
 
     Column(Modifier.fillMaxSize()) {
@@ -88,11 +103,13 @@ fun OrganizeScreen(
                          else "${selected.size} page${if (selected.size > 1) "s" else ""} selected",
                         Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = {
-                        selected = if (selected.size == count) emptySet() else (0 until count).toSet()
-                    }, enabled = !busy && count > 0) { Text(if (selected.size == count) "Clear all" else "Select all") }
-                    Checkbox(checked = count > 0 && selected.size == count,
-                        onCheckedChange = { checked -> selected = if (checked) (0 until count).toSet() else emptySet() },
-                        enabled = !busy && count > 0)
+                        selected = if (selected.size == localOrder.size) emptySet() else localOrder.toSet()
+                    }, enabled = !busy && localOrder.isNotEmpty()) {
+                        Text(if (selected.size == localOrder.size) "Clear all" else "Select all")
+                    }
+                    Checkbox(checked = localOrder.isNotEmpty() && selected.size == localOrder.size,
+                        onCheckedChange = { checked -> selected = if (checked) localOrder.toSet() else emptySet() },
+                        enabled = !busy && localOrder.isNotEmpty())
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -106,12 +123,13 @@ fun OrganizeScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(count = count, key = { "${doc.handle}:$it" }) { index ->
-                ReorderableItem(reorderableState, key = "${doc.handle}:$index") { isDragging ->
+            items(count = localOrder.size, key = { "${doc.handle}:${localOrder[it]}" }) { slot ->
+                val pageIndex = localOrder[slot]
+                ReorderableItem(reorderableState, key = "${doc.handle}:$pageIndex") { isDragging ->
                     val elevation = if (isDragging) 8.dp else 0.dp
                     Surface(shadowElevation = elevation, shape = RoundedCornerShape(4.dp)) {
-                        PageThumb(doc, index, vm, selected.contains(index), busy,
-                            onToggle = { selected = if (selected.contains(index)) selected - index else selected + index },
+                        PageThumbCached(doc, pageIndex, vm, bitmapCache, selected.contains(pageIndex), busy,
+                            onToggle = { selected = if (selected.contains(pageIndex)) selected - pageIndex else selected + pageIndex },
                             dragHandle = Modifier.longPressDraggableHandle(
                                 onDragStarted = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) },
                                 onDragStopped = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
@@ -148,10 +166,8 @@ fun OrganizeScreen(
         text = { Text("Delete ${selected.size} selected page${if (selected.size > 1) "s" else ""}? You can undo this.") },
         confirmButton = { TextButton(onClick = { deleteAsk = false; onDelete(selected.sorted()) }) { Text("Delete") } },
         dismissButton = { TextButton(onClick = { deleteAsk = false }) { Text("Cancel") } })
-        
 }
 
-/** Compact icon-over-label button; five of them fit any phone width without scrolling. */
 @Composable
 private fun BarAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
     Column(
@@ -166,14 +182,23 @@ private fun BarAction(label: String, icon: androidx.compose.ui.graphics.vector.I
     }
 }
 
+/** Renders a page thumbnail using a shared bitmap cache so reordering never re-renders. */
 @Composable
-private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected: Boolean, busy: Boolean, onToggle: () -> Unit, dragHandle: Modifier = Modifier) {
-    val page = doc.pages[index]
-    val density = LocalDensity.current
-    var bmp by remember(doc.handle, doc.generation, index) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(doc.handle, doc.generation, index) {
-        try { delay(20); bmp = vm.render(doc, index, 300) }
-        catch (e: CancellationException) { throw e }
+private fun PageThumbCached(
+    doc: Document, pageIndex: Int, vm: EditorViewModel,
+    cache: MutableMap<Int, Bitmap>, isSelected: Boolean, busy: Boolean,
+    onToggle: () -> Unit, dragHandle: Modifier = Modifier
+) {
+    val page = doc.pages.getOrNull(pageIndex) ?: return
+    var bmp by remember(doc.handle, pageIndex) { mutableStateOf(cache[pageIndex]) }
+    LaunchedEffect(doc.handle, doc.generation, pageIndex) {
+        if (bmp != null) return@LaunchedEffect
+        try {
+            delay(20)
+            val rendered = vm.render(doc, pageIndex, 300)
+            cache[pageIndex] = rendered
+            bmp = rendered
+        } catch (e: CancellationException) { throw e }
         catch (_: Exception) { }
     }
     val ratio = (page.height / page.width).coerceIn(0.5f, 2.2f)
@@ -187,9 +212,8 @@ private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected
             contentAlignment = Alignment.Center
         ) {
             bmp?.let {
-                Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Image(it.asImageBitmap(), "Page ${pageIndex + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             } ?: Text("…", color = Color.Gray)
-            // Always-visible checkbox. The dark plate keeps it readable on white, black or coloured pages.
             Box(
                 Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp)
                     .background(if (isSelected) Color(0xFFE53935) else Color(0xCC1C1F1E), RoundedCornerShape(3.dp))
@@ -200,7 +224,7 @@ private fun PageThumb(doc: Document, index: Int, vm: EditorViewModel, isSelected
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text("${index + 1}", style = MaterialTheme.typography.bodyMedium,
+        Text("${pageIndex + 1}", style = MaterialTheme.typography.bodyMedium,
             color = if (isSelected) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface)
     }
 }
