@@ -382,10 +382,14 @@ private fun PdfPageItem(
     val maxWidth = sqrt(8_000_000.0 * page.width / page.height).toInt()
     val desired = renderWidthPx.toInt().coerceIn(64, maxOf(64, minOf(4096, maxWidth)))
     LaunchedEffect(doc.handle, doc.generation, index, desired) {
-        if (shown != null) delay(40) // keep the old picture on screen, replace it when the new one is ready
-        try { shown = vm.render(doc, index, desired) to page.rotation; error = null }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { error = e.message }
+        if (shown != null) delay(40)
+        val result = withTimeoutOrNull(15_000L) {
+            try { vm.render(doc, index, desired) to page.rotation }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message; null }
+        }
+        if (result != null) { shown = result; error = null }
+        else if (error == null) error = "This page took too long to render"
     }
 
     // Typing directly inside a text field on the page.

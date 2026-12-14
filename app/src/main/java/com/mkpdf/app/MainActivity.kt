@@ -210,7 +210,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                         IconButton(onClick = { vm.saveInPlace { save.launch(doc?.name ?: "MKpdf.pdf") } }, enabled = doc?.dirty == true && !ui.busy) { Icon(MkIcons.Save, "Save") }
                         Box {
                             IconButton(onClick = { menu = true }, enabled = !ui.busy) { Icon(MkIcons.MoreVert, "More") }
-                            DropdownMenu(menu, { menu = false }) {
+                            DropdownMenu(menu, { menu = false },
+                                modifier = Modifier.widthIn(min = 220.dp)) {
                                 @Composable fun item(label: String, enabled: Boolean = true, action: () -> Unit) =
                                     DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { menu = false; action() })
                                 item("Open") { replaceSafely { open.launch(arrayOf("application/pdf")) } }
