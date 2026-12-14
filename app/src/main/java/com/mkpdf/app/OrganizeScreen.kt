@@ -53,13 +53,13 @@ fun OrganizeScreen(
     val hasSel = selected.isNotEmpty()
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    var suppressSync by remember { mutableStateOf(false) }
+    var pendingMoves by remember { mutableIntStateOf(0) }
 
     // ---- Local order: updated instantly in onMove so the library sees no flicker. ----
     var localOrder by remember(doc.handle) { mutableStateOf((0 until doc.pages.size).toList()) }
     // Sync from engine when generation changes (after any edit settles).
     LaunchedEffect(doc.handle, doc.generation) {
-        if (suppressSync) { suppressSync = false; return@LaunchedEffect }
+        if (pendingMoves > 0) { pendingMoves--; return@LaunchedEffect }
         localOrder = (0 until doc.pages.size).toList()
         selected = emptySet()
     }
@@ -78,7 +78,7 @@ fun OrganizeScreen(
             add(to.index, removeAt(from.index))
         }
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        suppressSync = true
+        pendingMoves++
         scope.launch { vm.movePage(from.index, to.index) }
     }
 
