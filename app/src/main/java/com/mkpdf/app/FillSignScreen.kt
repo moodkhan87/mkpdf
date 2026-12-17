@@ -23,6 +23,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.awaitPointerEvent
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -117,6 +121,7 @@ private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DrawingPad(
     paths: MutableList<List<Offset>>,
@@ -124,12 +129,13 @@ private fun DrawingPad(
     color: Color,
     strokeWidth: Float
 ) {
+    val density = LocalDensity.current
     Canvas(Modifier.fillMaxSize().background(Color.White, RoundedCornerShape(8.dp))
         .pointerInput(Unit) {
-            androidx.compose.foundation.gestures.awaitEachGesture {
-                androidx.compose.foundation.gestures.awaitFirstDown()
+            awaitEachGesture {
+                awaitFirstDown(pass = PointerEventPass.Main)
                 do {
-                    val event = awaitPointerEvent()
+                    val event = awaitPointerEvent(PointerEventPass.Main)
                     event.changes.forEach { change ->
                         if (change.pressed) {
                             currentPath.add(change.position)
