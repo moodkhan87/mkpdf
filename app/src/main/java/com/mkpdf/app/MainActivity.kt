@@ -34,6 +34,7 @@ import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.shadow
+import android.graphics.Bitmap
 
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
@@ -134,6 +135,9 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var fabOpen by remember { mutableStateOf(false) }
     var openForOrganize by remember { mutableStateOf(false) }
     var sheetEntry by remember { mutableStateOf<RecentFile?>(null) }
+    var fillSignOpen by remember { mutableStateOf(false) }
+    var signatureBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var signaturePage by remember { mutableIntStateOf(-1) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -229,6 +233,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                                 }
                                 item("Split files", doc != null) { dialog = "split" }
                                 item("Organize", doc != null) { organizeOpen = true }
+                                item("Fill & Sign", doc != null) { fillSignOpen = true; signaturePage = page }
                                 item("Print", doc != null) { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } }
                                 item("Send", doc != null) { vm.prepareCopy { file, _, _ -> PrintHelper.share(context, file) } }
                                 item("Exit") { requestExit() }
@@ -284,6 +289,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (fabOpen) {
+                        FabOption("Fill & Sign") { fabOpen = false; /* will pick file first */ fillSignOpen = true }
                         FabOption("Organize") { fabOpen = false; openToOrganize.launch(arrayOf("application/pdf")) }
                         FabOption("Combine files") { fabOpen = false; combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }
                         FabOption("Open") { fabOpen = false; open.launch(arrayOf("application/pdf")) }
@@ -302,6 +308,21 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     }
                 }
             }
+        } else if (fillSignOpen) {
+            FillSignScreen(
+                onBack = { fillSignOpen = false },
+                onSignatureReady = { file ->
+                    // Decode the PNG to bitmap for the overlay
+                    val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) {
+                        signatureBitmap = bmp
+                        // Store the file path for later placement
+                        signaturePage = page
+                    }
+                    file.delete() // We'll re-create from bitmap when placing
+                },
+                cacheDir = context.cacheDir
+            )
         } else if (organizeOpen) {
             OrganizeScreen(doc, ui, vm,
                 onBack = { organizeOpen = false },
@@ -315,7 +336,25 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 onPrint = { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } })
         } else {
             Box(Modifier.weight(1f)) {
-                PdfPages(doc, ui, vm, listState) { f -> selectedField = f.name; dialog = "fields" }
+                PdfPages(doc, ui, vm, listState,
+                    onField = { f -> selectedField = f.name; dialog = "fields" },
+                    overlayBitmap = signatureBitmap,
+                    overlayPage = signaturePage,
+                    onOverlayPlace = { rect ->
+                        // Convert bitmap back to PNG file and place via engine
+                        val tmpFile = java.io.File(context.cacheDir, "sig_place_${System.currentTimeMillis()}.png")
+                        tmpFile.outputStream().use { out ->
+                            signatureBitmap?.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                        vm.placeSignature(signaturePage, tmpFile, rect)
+                        signatureBitmap = null
+                        signaturePage = -1
+                        fillSignOpen = false
+                    },
+                    onOverlayCancel = {
+                        signatureBitmap = null
+                        signaturePage = -1
+                    })
             }
             if (doc.notices.isNotEmpty()) Text(doc.notices.joinToString("\n"), Modifier.heightIn(max = 80.dp).padding(8.dp), color = MaterialTheme.colorScheme.error)
         }

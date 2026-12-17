@@ -74,7 +74,9 @@ private data class SelectionDrag(val side: Int, val viewportY: Float, val page: 
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyListState, onField: (FormField) -> Unit) {
+fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyListState, onField: (FormField) -> Unit,
+    overlayBitmap: Bitmap? = null, overlayPage: Int = -1,
+    onOverlayPlace: ((List<Double>) -> Unit)? = null, onOverlayCancel: (() -> Unit)? = null) {
     val currentDoc by rememberUpdatedState(doc)
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(IntSize.Zero) }
@@ -286,6 +288,9 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                     items(count = doc.pages.size, key = { "${doc.handle}:$it" }) { index ->
                         PdfPageItem(
                             doc, index, pageW, renderW, ui.hits, active, ui.fields, ui.links, ui.selection, vm, onField,
+                            overlayBitmap = if (index == overlayPage) overlayBitmap else null,
+                            onOverlayPlace = if (index == overlayPage) onOverlayPlace else null,
+                            onOverlayCancel = if (index == overlayPage) onOverlayCancel else null,
                             { zoomBy(if (zoom > 1.1f) 1f else 2f, vw / 2f, vh / 2f) },
                             { fingerDown },
                             { side, anchorPage, anchorGlyph, localX, localY, pg ->
@@ -371,13 +376,20 @@ private fun PdfPageItem(
     isDraggingSelection: () -> Boolean,
     onSelectionDragStart: (side: Int, anchorPage: Int, anchorGlyph: Int, localX: Float, localY: Float, page: Int) -> Unit,
     onSelectionDrag: (localX: Float, localY: Float, page: Int) -> Unit,
-    onSelectionDragEnd: () -> Unit
+    onSelectionDragEnd: () -> Unit,
+    overlayBitmap: Bitmap? = null,
+    onOverlayPlace: ((List<Double>) -> Unit)? = null,
+    onOverlayCancel: (() -> Unit)? = null
 ) {
     val page = doc.pages[index]
     val density = LocalDensity.current
     val heightPx = widthPx * page.height / page.width
     var shown by remember(doc.handle, index) { mutableStateOf<Pair<Bitmap, Int>?>(null) } // picture + page rotation when it was drawn
     var error by remember(doc.handle, doc.generation, index) { mutableStateOf<String?>(null) }
+    // Signature placement overlay state (passed from parent)
+    var overlayBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var onPlaceCallback by remember { mutableStateOf<((List<Double>) -> Unit)?>(null) }
+    var onCancelCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
     // The native raster limit is about 8 million pixels, so cap the width for tall pages.
     val maxWidth = sqrt(8_000_000.0 * page.width / page.height).toInt()
     val desired = renderWidthPx.toInt().coerceIn(64, maxOf(64, minOf(4096, maxWidth)))
@@ -703,5 +715,29 @@ private fun PdfPageItem(
             }
         }
         if (shown == null || error != null) Text(error ?: "Rendering...", color = if (error != null) Color.Red else Color.DarkGray)
+
+        // Placement overlay (signature/image/text) — rendered above everything else on this page
+        overlayBitmap?.let { bmp ->
+            PlacementOverlay(
+                bitmap = bmp,
+                pageWidthPx = widthPx,
+                pageHeightPx = heightPx,
+                pageWidthPt = page.width,
+                pageHeightPt = page.height,
+                pageRotation = page.rotation,
+                onPlace = { rect ->
+                    onPlaceCallback?.invoke(rect)
+                    overlayBitmap = null
+                    onPlaceCallback = null
+                    onCancelCallback = null
+                },
+                onCancel = {
+                    onCancelCallback?.invoke()
+                    overlayBitmap = null
+                    onPlaceCallback = null
+                    onCancelCallback = null
+                }
+            )
+        }
     }
 }
