@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.PointerEvent
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -130,6 +130,7 @@ private fun DrawingPad(
     strokeWidth: Float
 ) {
     val density = LocalDensity.current
+    val strokePx = with(density) { strokeWidth.dp.toPx() }
     Canvas(Modifier.fillMaxSize().background(Color.White, RoundedCornerShape(8.dp))
         .pointerInput(Unit) {
             awaitEachGesture {
@@ -154,7 +155,7 @@ private fun DrawingPad(
         }) {
         val paint = Paint().apply {
             this.color = color.toArgb()
-            this.strokeWidth = strokeWidth * density
+            this.strokeWidth = strokePx
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND

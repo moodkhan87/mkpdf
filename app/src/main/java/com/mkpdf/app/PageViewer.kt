@@ -287,27 +287,35 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                 ) {
                     items(count = doc.pages.size, key = { "${doc.handle}:$it" }) { index ->
                         PdfPageItem(
-                            doc = doc, index = index, widthPx = pageW, renderWidthPx = renderW,
-                            hits = ui.hits, active = active, fields = ui.fields, links = ui.links,
-                            selection = ui.selection, vm = vm, onField = onField,
+                            doc = doc,
+                            index = index,
+                            widthPx = pageW,
+                            renderWidthPx = renderW,
+                            hits = ui.hits,
+                            active = active,
+                            fields = ui.fields,
+                            links = ui.links,
+                            selection = ui.selection,
+                            vm = vm,
+                            onField = onField,
                             onToggleZoom = { zoomBy(if (zoom > 1.1f) 1f else 2f, vw / 2f, vh / 2f) },
                             isDraggingSelection = { fingerDown },
-                            onSelectionDragStart = { side, anchorPage, anchorGlyph, localX, localY, pg ->
+                            onSelectionDragStart = { side: Int, anchorPage: Int, anchorGlyph: Int, localX: Float, localY: Float, pg: Int ->
                                 selAnchorPage = anchorPage
                                 selAnchorGlyph = anchorGlyph
                                 val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
                                 val topOffset = -listState.layoutInfo.viewportStartOffset
                                 val itemTop = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
+                                    .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0f
                                 selDrag = SelectionDrag(side, itemTop + localY, pg, left + gap + localX, 0f)
                                 fingerDown = true
                             },
-                            onSelectionDrag = { localX, localY, pg ->
+                            onSelectionDrag = { localX: Float, localY: Float, pg: Int ->
                                 if (fingerDown) {
                                     val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
                                     val topOffset = -listState.layoutInfo.viewportStartOffset
                                     val itemTop = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
+                                        .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0f
                                     selDrag = SelectionDrag(selDrag?.side ?: 0, itemTop + localY, pg, left + gap + localX, 0f)
                                 }
                             },
