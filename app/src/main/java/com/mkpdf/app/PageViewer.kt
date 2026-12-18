@@ -286,7 +286,7 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(count = doc.pages.size, key = { "${doc.handle}:$it" }) { index ->
-                        PdfPageItem(
+PdfPageItem(
                             doc = doc,
                             index = index,
                             widthPx = pageW,
@@ -306,7 +306,7 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                                 val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
                                 val topOffset = -listState.layoutInfo.viewportStartOffset
                                 val itemTop = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0f
+                                    .firstOrNull { it.index == pg }?.let { (it.offset + topOffset).toFloat() } ?: 0f
                                 selDrag = SelectionDrag(side, itemTop + localY, pg, left + gap + localX, 0f)
                                 fingerDown = true
                             },
@@ -315,7 +315,7 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                                     val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
                                     val topOffset = -listState.layoutInfo.viewportStartOffset
                                     val itemTop = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0f
+                                        .firstOrNull { it.index == pg }?.let { (it.offset + topOffset).toFloat() } ?: 0f
                                     selDrag = SelectionDrag(selDrag?.side ?: 0, itemTop + localY, pg, left + gap + localX, 0f)
                                 }
                             },
@@ -323,29 +323,6 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                             overlayBitmap = if (index == overlayPage) overlayBitmap else null,
                             onOverlayPlace = if (index == overlayPage) onOverlayPlace else null,
                             onOverlayCancel = if (index == overlayPage) onOverlayCancel else null
-                        )
-                            { zoomBy(if (zoom > 1.1f) 1f else 2f, vw / 2f, vh / 2f) },
-                            { fingerDown },
-                            { side, anchorPage, anchorGlyph, localX, localY, pg ->
-                                selAnchorPage = anchorPage
-                                selAnchorGlyph = anchorGlyph
-                                val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
-                                val topOffset = -listState.layoutInfo.viewportStartOffset
-                                val itemTop = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
-                                selDrag = SelectionDrag(side, itemTop + localY, pg, left + gap + localX, 0f)
-                                fingerDown = true
-                            },
-                            { localX, localY, pg ->
-                                if (fingerDown) {
-                                    val left = if (zoom <= 1f) (vw - vw * zoom) / 2f else clampPan(panX, zoom)
-                                    val topOffset = -listState.layoutInfo.viewportStartOffset
-                                    val itemTop = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.index == pg }?.let { it.offset + topOffset } ?: 0
-                                    selDrag = SelectionDrag(selDrag?.side ?: 0, itemTop + localY, pg, left + gap + localX, 0f)
-                                }
-                            },
-                            { endSelectionDrag() }
                         )
                     }
                 }
