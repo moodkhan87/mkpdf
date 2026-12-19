@@ -124,11 +124,24 @@ fun PlacementOverlay(
                 onClick = {
                     val scaleX = pageWidthPt / pageWidthPx
                     val scaleY = pageHeightPt / pageHeightPx
-                    val left = offsetX * scaleX
-                    val top = offsetY * scaleY
-                    val right = (offsetX + width) * scaleX
-                    val bottom = (offsetY + height) * scaleY
-                    onPlace(listOf(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble()))
+                    // Overlay rect in display points (origin top-left, Y increases down).
+                    val dLeft = offsetX * scaleX
+                    val dTop = offsetY * scaleY
+                    val dRight = (offsetX + width) * scaleX
+                    val dBottom = (offsetY + height) * scaleY
+                    // Convert to PDF user space (origin bottom-left, Y increases up),
+                    // and undo the page's display rotation so the placed rect
+                    // matches the visual position the user chose.
+                    val rot = ((pageRotation % 360) + 360) % 360
+                    val W = pageWidthPt
+                    val H = pageHeightPt
+                    val userRect = when (rot) {
+                        90  -> listOf(dTop, dLeft, dBottom, dRight)
+                        180 -> listOf(W - dRight, H - dBottom, W - dLeft, H - dTop)
+                        270 -> listOf(W - dBottom, H - dRight, W - dTop, H - dLeft)
+                        else -> listOf(dLeft, H - dBottom, dRight, H - dTop)
+                    }
+                    onPlace(userRect.map { it.toDouble() })
                 },
                 Modifier.size(btnSize).background(Color(0xFF4CAF50), CircleShape)
             ) {
