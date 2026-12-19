@@ -138,6 +138,10 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var fillSignOpen by remember { mutableStateOf(false) }
     var signatureBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var signaturePage by remember { mutableIntStateOf(-1) }
+    var openForFillSign by remember { mutableStateOf(false) }
+    var fillSignOpen by remember { mutableStateOf(false) }
+    var signatureBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var signaturePage by remember { mutableIntStateOf(-1) }
     val searchFocus = remember { FocusRequester() }
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
@@ -157,6 +161,24 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { if (it == null) { closeAfterSave = false; exiting = false } else vm.saveAs(it) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importPdf(uri, importAt, importPages) } }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importImage(uri, imagePage, imageRect, imageAsPage) } }
+    val signatureImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                // Decode and convert to PNG in cache
+                val inputStream = context.contentResolver.openInputStream(uri)
+                val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
+                inputStream?.close()
+                if (bitmap != null) {
+                    val file = java.io.File(context.cacheDir, "sig_img_${System.currentTimeMillis()}.png")
+                    file.outputStream().use { out -> bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+                    // Trigger the same logic as Draw/Type done
+                    signatureBitmap = bitmap
+                    signaturePage = page
+                    fillSignOpen = false // Close the creation screen
+                }
+            } catch (e: Exception) { e.printStackTrace() }
+        }
+    }
         val combine = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
         val added = picked.map { u ->
             val name = context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -173,10 +195,38 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             if (organizeMode == "jpeg") vm.exportJpeg(tree, organizePages) else vm.extractPages(tree, organizePages)
         }
     }
+    
+    val signatureImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val inputStream = context.contentResolver.openInputStream(uri)
+                val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
+                inputStream?.close()
+                if (bitmap != null) {
+                    signatureBitmap = bitmap
+                    signaturePage = page
+                    fillSignOpen = false
+                }
+            } catch (e: Exception) { e.printStackTrace() }
+        }
+    }
+    val openForFillSignLauncher = rememberLauncherForActivityResult(OpenPdfWithWrite()) { uri ->
+        if (uri != null) {
+            openForFillSign = true
+            vm.open(uri)
+        }
+    }
 
     LaunchedEffect(doc?.handle) { if (doc != null) listState.scrollToItem(0) }
     LaunchedEffect(doc?.handle, openForOrganize) {
         if (doc != null && openForOrganize) { openForOrganize = false; organizeOpen = true }
+    }
+    LaunchedEffect(doc?.handle, openForFillSign) {
+        if (doc != null && openForFillSign) {
+            openForFillSign = false
+            fillSignOpen = true
+            signaturePage = page
+        }
     }
     LaunchedEffect(ui.selectedHit, ui.hits) { ui.hits.getOrNull(ui.selectedHit)?.let { listState.animateScrollToItem(it.page) } }
     LaunchedEffect(searchOpen) { if (searchOpen) searchFocus.requestFocus() }
@@ -289,7 +339,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (fabOpen) {
-                        FabOption("Fill & Sign") { fabOpen = false; /* will pick file first */ fillSignOpen = true }
+                        FabOption("Fill & Sign") { fabOpen = false; openForFillSignLauncher.launch(arrayOf("application/pdf")) }
                         FabOption("Organize") { fabOpen = false; openToOrganize.launch(arrayOf("application/pdf")) }
                         FabOption("Combine files") { fabOpen = false; combineItems = emptyList(); combine.launch(arrayOf("application/pdf")) }
                         FabOption("Open") { fabOpen = false; open.launch(arrayOf("application/pdf")) }
@@ -312,17 +362,36 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             FillSignScreen(
                 onBack = { fillSignOpen = false },
                 onSignatureReady = { file ->
-                    // Decode the PNG to bitmap for the overlay
+                    // This is called when Draw or Type is done
                     val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
                     if (bmp != null) {
                         signatureBitmap = bmp
-                        // Store the file path for later placement
                         signaturePage = page
+                        fillSignOpen = false // IMPORTANT: Close the creation screen to show the overlay
                     }
-                    file.delete() // We'll re-create from bitmap when placing
+                    file.delete()
+                },
+                onPickImage = {
+                    // Trigger image picker
+                    signatureImagePicker.launch(arrayOf("image/*"))
                 },
                 cacheDir = context.cacheDir
             )
+        } else if (fillSignOpen) {
+            FillSignScreen(
+                onBack = { fillSignOpen = false },
+                onSignatureReady = { file ->
+                    val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) {
+                        signatureBitmap = bmp
+                        signaturePage = page
+                        fillSignOpen = false
+                    }
+                    file.delete()
+                },
+                onPickImage = { signatureImagePicker.launch(arrayOf("image/*")) },
+                cacheDir = context.cacheDir
+            )    
         } else if (organizeOpen) {
             OrganizeScreen(doc, ui, vm,
                 onBack = { organizeOpen = false },
@@ -341,7 +410,6 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     overlayBitmap = signatureBitmap,
                     overlayPage = signaturePage,
                     onOverlayPlace = { rect ->
-                        // Convert bitmap back to PNG file and place via engine
                         val tmpFile = java.io.File(context.cacheDir, "sig_place_${System.currentTimeMillis()}.png")
                         tmpFile.outputStream().use { out ->
                             signatureBitmap?.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -349,7 +417,6 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                         vm.placeSignature(signaturePage, tmpFile, rect)
                         signatureBitmap = null
                         signaturePage = -1
-                        fillSignOpen = false
                     },
                     onOverlayCancel = {
                         signatureBitmap = null

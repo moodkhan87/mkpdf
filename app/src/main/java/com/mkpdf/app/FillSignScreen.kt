@@ -37,8 +37,9 @@ import java.io.File
 fun FillSignScreen(
     onBack: () -> Unit,
     onSignatureReady: (File) -> Unit,
+    onPickImage: () -> Unit,
     cacheDir: File
-) {
+)
     var mode by remember { mutableStateOf("draw") } // "draw", "type", "image"
     var drawColor by remember { mutableStateOf(Color.Black) }
     var strokeWidth by remember { mutableFloatStateOf(6f) }
@@ -89,7 +90,7 @@ fun FillSignScreen(
             when (mode) {
                 "draw" -> DrawingPad(paths, currentPath, drawColor, strokeWidth)
                 "type" -> TypingPad(typedText, typeColor, onTextChange = { typedText = it }, onColorChange = { typeColor = it })
-                "image" -> ImagePickerPlaceholder(onBack)
+                "image" -> ImagePickerPlaceholder(onPickImage)
             }
         }
 
@@ -97,7 +98,9 @@ fun FillSignScreen(
         if (mode != "image") {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
-                listOf(Color.Black, Color.Blue, Color.Red, Color(0xFF006400), Color(0xFF4B0082)).forEach { color ->
+                // الألوان مع تعديل درجة الأزرق
+                val colors = listOf(Color.Black, Color(0xFF0F2AA8), Color.Red, Color(0xFF006400), Color(0xFF4B0082))
+                colors.forEach { color ->
                     val selected = if (mode == "draw") drawColor == color else typeColor == color
                     Box(Modifier.size(36.dp).padding(4.dp)
                         .background(color, RoundedCornerShape(50))
@@ -105,10 +108,16 @@ fun FillSignScreen(
                         .clickable { if (mode == "draw") drawColor = color else typeColor = color })
                     Spacer(Modifier.width(8.dp))
                 }
+                // زر المسح
+                IconButton(onClick = {
+                    paths.clear()
+                    currentPath.clear()
+                    typedText = ""
+                }) {
+                    Icon(MkIcons.Eraser, "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
-    }
-}
 
 @Composable
 private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -193,14 +202,14 @@ private fun TypingPad(
 }
 
 @Composable
-private fun ImagePickerPlaceholder(onBack: () -> Unit) {
+private fun ImagePickerPlaceholder(onPickImage: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(MkIcons.Image, "Pick image", Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
-            Text("Image picker will be connected in MainActivity", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onBack) { Text("Go back and use Add Image instead") }
+            Text("Select an image from your gallery", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onPickImage) { Text("Choose Image") }
         }
     }
 }
