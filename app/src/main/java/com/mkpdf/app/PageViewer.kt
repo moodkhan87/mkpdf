@@ -286,7 +286,7 @@ fun PdfPages(doc: Document, ui: UiState, vm: EditorViewModel, listState: LazyLis
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(count = doc.pages.size, key = { "${doc.handle}:$it" }) { index ->
-PdfPageItem(
+			PdfPageItem(
                             doc = doc,
                             index = index,
                             widthPx = pageW,
@@ -396,10 +396,6 @@ private fun PdfPageItem(
     val heightPx = widthPx * page.height / page.width
     var shown by remember(doc.handle, index) { mutableStateOf<Pair<Bitmap, Int>?>(null) } // picture + page rotation when it was drawn
     var error by remember(doc.handle, doc.generation, index) { mutableStateOf<String?>(null) }
-    // Signature placement overlay state (passed from parent)
-    var overlayBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var onPlaceCallback by remember { mutableStateOf<((List<Double>) -> Unit)?>(null) }
-    var onCancelCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
     // The native raster limit is about 8 million pixels, so cap the width for tall pages.
     val maxWidth = sqrt(8_000_000.0 * page.width / page.height).toInt()
     val desired = renderWidthPx.toInt().coerceIn(64, maxOf(64, minOf(4096, maxWidth)))
@@ -726,28 +722,22 @@ private fun PdfPageItem(
         }
         if (shown == null || error != null) Text(error ?: "Rendering...", color = if (error != null) Color.Red else Color.DarkGray)
 
-        // Placement overlay (signature/image/text) — rendered above everything else on this page
-        overlayBitmap?.let { bmp ->
-            PlacementOverlay(
-                bitmap = bmp,
-                pageWidthPx = widthPx,
-                pageHeightPx = heightPx,
-                pageWidthPt = page.width,
-                pageHeightPt = page.height,
-                pageRotation = page.rotation,
-                onPlace = { rect ->
-                    onPlaceCallback?.invoke(rect)
-                    overlayBitmap = null
-                    onPlaceCallback = null
-                    onCancelCallback = null
-                },
-                onCancel = {
-                    onCancelCallback?.invoke()
-                    overlayBitmap = null
-                    onPlaceCallback = null
-                    onCancelCallback = null
-                }
-            )
-        }
+     // Placement overlay (signature/image/text) — rendered above everything else on this page
+     overlayBitmap?.let { bmp ->
+         PlacementOverlay(
+             bitmap = bmp,
+             pageWidthPx = widthPx,
+             pageHeightPx = heightPx,
+             pageWidthPt = page.width,
+             pageHeightPt = page.height,
+             pageRotation = page.rotation,
+             onPlace = { rect ->
+                 onOverlayPlace?.invoke(rect) // ✅ استدعاء المعامل القادم من الأب
+             },
+             onCancel = {
+                 onOverlayCancel?.invoke() // ✅ استدعاء المعامل القادم من الأب
+             }
+         )
+     }
     }
 }
