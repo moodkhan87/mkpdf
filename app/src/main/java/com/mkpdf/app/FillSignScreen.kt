@@ -8,6 +8,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -18,29 +20,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.awaitPointerEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
 import kotlinx.coroutines.launch
 import java.io.File
 
-/**
- * Fill & Sign: create a signature by drawing, typing, or picking an image.
- * Returns a transparent PNG file ready for placement on the page.
- */
+@androidx.compose.foundation.ExperimentalFoundationApi
 @Composable
 fun FillSignScreen(
     onBack: () -> Unit,
     onSignatureReady: (File) -> Unit,
     onPickImage: () -> Unit,
     cacheDir: File
-)
-    var mode by remember { mutableStateOf("draw") } // "draw", "type", "image"
+) {
+    var mode by remember { mutableStateOf("draw") }
     var drawColor by remember { mutableStateOf(Color.Black) }
     var strokeWidth by remember { mutableFloatStateOf(6f) }
     val paths = remember { mutableStateListOf<List<Offset>>() }
@@ -48,7 +45,6 @@ fun FillSignScreen(
     var typedText by remember { mutableStateOf("") }
     var typeColor by remember { mutableStateOf(Color.Black) }
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
 
     BackHandler { onBack() }
 
@@ -89,16 +85,15 @@ fun FillSignScreen(
         Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
             when (mode) {
                 "draw" -> DrawingPad(paths, currentPath, drawColor, strokeWidth)
-                "type" -> TypingPad(typedText, typeColor, onTextChange = { typedText = it }, onColorChange = { typeColor = it })
+                "type" -> TypingPad(typedText, typeColor, onTextChange = { typedText = it })
                 "image" -> ImagePickerPlaceholder(onPickImage)
             }
         }
 
-        // Color picker for draw/type modes
+        // Color picker & Clear button
         if (mode != "image") {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
-                // الألوان مع تعديل درجة الأزرق
                 val colors = listOf(Color.Black, Color(0xFF0F2AA8), Color.Red, Color(0xFF006400), Color(0xFF4B0082))
                 colors.forEach { color ->
                     val selected = if (mode == "draw") drawColor == color else typeColor == color
@@ -108,7 +103,6 @@ fun FillSignScreen(
                         .clickable { if (mode == "draw") drawColor = color else typeColor = color })
                     Spacer(Modifier.width(8.dp))
                 }
-                // زر المسح
                 IconButton(onClick = {
                     paths.clear()
                     currentPath.clear()
@@ -118,6 +112,8 @@ fun FillSignScreen(
                 }
             }
         }
+    }
+}
 
 @Composable
 private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -185,8 +181,7 @@ private fun DrawingPad(
 private fun TypingPad(
     text: String,
     color: Color,
-    onTextChange: (String) -> Unit,
-    onColorChange: (Color) -> Unit
+    onTextChange: (String) -> Unit
 ) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {

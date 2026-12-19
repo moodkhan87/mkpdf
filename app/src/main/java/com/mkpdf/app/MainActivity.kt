@@ -39,12 +39,10 @@ import android.graphics.Bitmap
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
     private var externalUri by mutableStateOf<Uri?>(null)
-private fun handleViewIntent(i: android.content.Intent?) {
+
+    private fun handleViewIntent(i: android.content.Intent?) {
         if (i?.action != android.content.Intent.ACTION_VIEW) return
         val uri = i.data ?: return
-        // Take the persistable grant NOW, while the incoming Intent still carries its flags.
-        // Asking later (from a bare Uri) is rejected, which is why externally opened files
-        // used to disappear from Recent files after a restart.
         val flags = i.flags and (android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         if (flags != 0) {
@@ -52,12 +50,14 @@ private fun handleViewIntent(i: android.content.Intent?) {
         }
         externalUri = uri
         i.action = null
-}
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleViewIntent(intent)
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val settings = AppSettings(this)
@@ -99,7 +99,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     val doc = ui.doc
     val listState = rememberLazyListState()
     val pageCount = doc?.pages?.size ?: 0
-    // The current page is the one whose centre is closest to the middle of the screen.
+
     val page by remember(pageCount) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -108,6 +108,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             best.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
         }
     }
+
     var menu by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
@@ -122,11 +123,11 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var splitRanges by remember { mutableStateOf<List<IntRange>>(emptyList()) }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var closeAsk by remember { mutableStateOf(false) }
-        var closeAfterSave by remember { mutableStateOf(false) }
-        var exitAfter by remember { mutableStateOf(false) }
-        var exiting by remember { mutableStateOf(false) }
-        var passwordInput by remember { mutableStateOf("") }
-        var showPassword by remember { mutableStateOf(false) }
+    var closeAfterSave by remember { mutableStateOf(false) }
+    var exitAfter by remember { mutableStateOf(false) }
+    var exiting by remember { mutableStateOf(false) }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var pendingLink by remember { mutableStateOf<String?>(null) }
     var organizeOpen by remember { mutableStateOf(false) }
     var organizePages by remember { mutableStateOf<List<Int>>(emptyList()) }
@@ -135,18 +136,19 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     var fabOpen by remember { mutableStateOf(false) }
     var openForOrganize by remember { mutableStateOf(false) }
     var sheetEntry by remember { mutableStateOf<RecentFile?>(null) }
+
+    // --- Fill & Sign State (No Duplicates) ---
     var fillSignOpen by remember { mutableStateOf(false) }
-    var signatureBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var signatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var signaturePage by remember { mutableIntStateOf(-1) }
     var openForFillSign by remember { mutableStateOf(false) }
-    var fillSignOpen by remember { mutableStateOf(false) }
-    var signatureBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var signaturePage by remember { mutableIntStateOf(-1) }
+
     val searchFocus = remember { FocusRequester() }
+
     fun replaceSafely(action: () -> Unit) { if (doc?.dirty == true) discardAction = action else action() }
     fun closeSearch() { searchOpen = false; vm.search("") }
     fun requestClose() { if (doc?.dirty == true) closeAsk = true else vm.closeDocument() }
-        fun exitApp() { (context as? android.app.Activity)?.finishAffinity() }
+    fun exitApp() { (context as? android.app.Activity)?.finishAffinity() }
     fun requestExit() {
         if (doc == null) exitApp()
         else if (doc.dirty) { exitAfter = true; closeAsk = true }
@@ -154,48 +156,14 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
     }
 
     val open = rememberLauncherForActivityResult(OpenPdfWithWrite()) { it?.let(vm::open) }
-    // Same picker, but the file is routed straight to the Organize screen once it opens.
     val openToOrganize = rememberLauncherForActivityResult(OpenPdfWithWrite()) { uri ->
         if (uri == null) openForOrganize = false else { openForOrganize = true; vm.open(uri) }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { if (it == null) { closeAfterSave = false; exiting = false } else vm.saveAs(it) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importPdf(uri, importAt, importPages) } }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importImage(uri, imagePage, imageRect, imageAsPage) } }
-    val signatureImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                // Decode and convert to PNG in cache
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                inputStream?.close()
-                if (bitmap != null) {
-                    val file = java.io.File(context.cacheDir, "sig_img_${System.currentTimeMillis()}.png")
-                    file.outputStream().use { out -> bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
-                    // Trigger the same logic as Draw/Type done
-                    signatureBitmap = bitmap
-                    signaturePage = page
-                    fillSignOpen = false // Close the creation screen
-                }
-            } catch (e: Exception) { e.printStackTrace() }
-        }
-    }
-        val combine = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
-        val added = picked.map { u ->
-            val name = context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: u.lastPathSegment ?: "PDF"
-            name to u
-        }
-        combineItems = combineItems + added
-        if (combineItems.isNotEmpty()) dialog = "combineOrder"
-    }
-    val split = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { tree -> vm.splitRanges(tree, splitRanges) } }
 
-    val organizeTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree != null) {
-            if (organizeMode == "jpeg") vm.exportJpeg(tree, organizePages) else vm.extractPages(tree, organizePages)
-        }
-    }
-    
+    // --- Signature Image Picker (No Duplicates) ---
     val signatureImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -210,10 +178,27 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             } catch (e: Exception) { e.printStackTrace() }
         }
     }
+
     val openForFillSignLauncher = rememberLauncherForActivityResult(OpenPdfWithWrite()) { uri ->
         if (uri != null) {
             openForFillSign = true
             vm.open(uri)
+        }
+    }
+
+    val combine = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        val added = picked.map { u ->
+            val name = context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: u.lastPathSegment ?: "PDF"
+            name to u
+        }
+        combineItems = combineItems + added
+        if (combineItems.isNotEmpty()) dialog = "combineOrder"
+    }
+    val split = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { tree -> vm.splitRanges(tree, splitRanges) } }
+    val organizeTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            if (organizeMode == "jpeg") vm.exportJpeg(tree, organizePages) else vm.extractPages(tree, organizePages)
         }
     }
 
@@ -234,13 +219,15 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
         val uri = external
         if (uri != null && !ui.busy) { onExternalHandled(); replaceSafely { vm.openExternal(uri) } }
     }
+
     BackHandler(enabled = fabOpen) { fabOpen = false }
     BackHandler(enabled = !fabOpen && !organizeOpen && (doc != null || searchOpen)) { if (searchOpen) closeSearch() else requestClose() }
+
     LaunchedEffect(closeAfterSave, doc?.dirty, ui.busy, ui.error) {
         if (closeAfterSave && ui.error != null) closeAfterSave = false
         else if (closeAfterSave && doc != null && !doc.dirty && !ui.busy) { closeAfterSave = false; vm.closeDocument() }
     }
-        LaunchedEffect(exiting, doc) { if (exiting && doc == null) exitApp() }
+    LaunchedEffect(exiting, doc) { if (exiting && doc == null) exitApp() }
 
     val ready = doc != null && !ui.busy
 
@@ -264,12 +251,10 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                         IconButton(onClick = { vm.saveInPlace { save.launch(doc?.name ?: "MKpdf.pdf") } }, enabled = doc?.dirty == true && !ui.busy) { Icon(MkIcons.Save, "Save") }
                         Box {
                             IconButton(onClick = { menu = true }, enabled = !ui.busy) { Icon(MkIcons.MoreVert, "More") }
-                            DropdownMenu(menu, { menu = false },
-                                modifier = Modifier.widthIn(min = 220.dp)) {
+                            DropdownMenu(menu, { menu = false }, modifier = Modifier.widthIn(min = 220.dp)) {
                                 @Composable fun item(label: String, enabled: Boolean = true, action: () -> Unit) =
                                     DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { menu = false; action() })
                                 item("Open") { replaceSafely { open.launch(arrayOf("application/pdf")) } }
-                                // item("New") { replaceSafely { vm.newDocument() } }
                                 item("Save As", doc != null) { save.launch(doc?.name ?: "MKpdf.pdf") }
                                 item("Close", doc != null) { requestClose() }
                                 item("Rotate Right", doc != null) { vm.rotateAll(90) }
@@ -297,8 +282,10 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
+
         if (!organizeOpen && searchOpen && ui.query.isNotBlank())
             Text("${if (ui.selectedHit >= 0) ui.selectedHit + 1 else 0} / ${ui.hits.size} matches${if (ui.searching) " · searching…" else ""}", Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+
         if (doc == null) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(Modifier.fillMaxSize()) {
@@ -334,7 +321,6 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                         }
                     }
                 }
-                // Floating menu: only on the home screen, in the theme's primary colour.
                 Column(Modifier.align(Alignment.BottomEnd).padding(16.dp),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -359,25 +345,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 }
             }
         } else if (fillSignOpen) {
-            FillSignScreen(
-                onBack = { fillSignOpen = false },
-                onSignatureReady = { file ->
-                    // This is called when Draw or Type is done
-                    val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
-                    if (bmp != null) {
-                        signatureBitmap = bmp
-                        signaturePage = page
-                        fillSignOpen = false // IMPORTANT: Close the creation screen to show the overlay
-                    }
-                    file.delete()
-                },
-                onPickImage = {
-                    // Trigger image picker
-                    signatureImagePicker.launch(arrayOf("image/*"))
-                },
-                cacheDir = context.cacheDir
-            )
-        } else if (fillSignOpen) {
+            // --- Single FillSignScreen Block ---
             FillSignScreen(
                 onBack = { fillSignOpen = false },
                 onSignatureReady = { file ->
@@ -391,8 +359,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 },
                 onPickImage = { signatureImagePicker.launch(arrayOf("image/*")) },
                 cacheDir = context.cacheDir
-            )    
-        } else if (organizeOpen) {
+            )
+                  } else if (organizeOpen) {
             OrganizeScreen(doc, ui, vm,
                 onBack = { organizeOpen = false },
                 onAddBlank = { dialog = "blank" },
@@ -405,6 +373,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 onPrint = { vm.prepareCopy { file, name, pages -> PrintHelper.print(context, file, name, pages) } })
         } else {
             Box(Modifier.weight(1f)) {
+                // --- Correct PdfPages Call with Overlay Params ---
                 PdfPages(doc, ui, vm, listState,
                     onField = { f -> selectedField = f.name; dialog = "fields" },
                     overlayBitmap = signatureBitmap,
@@ -426,17 +395,18 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             if (doc.notices.isNotEmpty()) Text(doc.notices.joinToString("\n"), Modifier.heightIn(max = 80.dp).padding(8.dp), color = MaterialTheme.colorScheme.error)
         }
     }
-
-    if (discardAction != null) AlertDialog(onDismissRequest = { discardAction = null }, title = { Text("Replace the working document?") },
+        if (discardAction != null) AlertDialog(onDismissRequest = { discardAction = null }, title = { Text("Replace the working document?") },
         text = { Text("Save a copy first if you need these edits. Continuing replaces the single local recovery slot.") },
         confirmButton = { TextButton(onClick = { val action = discardAction; discardAction = null; action?.invoke() }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { discardAction = null }) { Text("Cancel") } })
+
     if (clearHistoryAsk) AlertDialog(
         onDismissRequest = { clearHistoryAsk = false },
         title = { Text("Clear recent files history?") },
         text = { Text("This removes the list only. Your files will not be deleted.") },
         confirmButton = { TextButton(onClick = { clearHistoryAsk = false; vm.clearHistory() }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { clearHistoryAsk = false }) { Text("Cancel") } })
+
     sheetEntry?.let { entry ->
         ModalBottomSheet(onDismissRequest = { sheetEntry = null }) {
             Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
@@ -453,7 +423,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             }
         }
     }
-    ui.properties?.let { p ->
+        ui.properties?.let { p ->
         AlertDialog(
             onDismissRequest = vm::dismissProperties,
             title = { Text("Properties") },
@@ -469,6 +439,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             },
             confirmButton = { TextButton(onClick = vm::dismissProperties) { Text("OK") } })
     }
+
     if (closeAsk) AlertDialog(onDismissRequest = { closeAsk = false; exitAfter = false }, title = { Text(if (exitAfter) "Exit MKpdf?" else "Close file?") },
         text = {
             Column {
@@ -478,17 +449,17 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                 TextButton(onClick = { closeAsk = false; exitAfter = false }) { Text("Cancel") }
             }
         }, confirmButton = {})
-    // Password sentinels are handled by the password dialog below; never show them as raw text.
+
     ui.error?.takeIf { it != "PASSWORD_REQUIRED" && it != "WRONG_PASSWORD" }?.let {
         AlertDialog(onDismissRequest = vm::dismissError, title = { Text("MKpdf") }, text = { Text(it) },
             confirmButton = { TextButton(onClick = vm::dismissError) { Text("OK") } })
     }
-    ui.passwordUri?.let { uri ->
+        ui.passwordUri?.let { uri ->
         val isWrong = ui.error == "WRONG_PASSWORD"
         AlertDialog(
             onDismissRequest = {
                 passwordInput = ""
-		showPassword = false
+                showPassword = false
                 vm.clearPasswordPrompt()
             },
             title = { Text(if (isWrong) "Wrong password" else "Password required") },
@@ -515,12 +486,12 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     )
                 }
             },
-            confirmButton = {
+                        confirmButton = {
                 TextButton(
                     onClick = {
                         val pwd = passwordInput
                         passwordInput = ""
-			showPassword = false
+                        showPassword = false
                         vm.openWithPassword(uri, pwd)
                     },
                     enabled = passwordInput.isNotBlank() && !ui.busy
@@ -529,14 +500,14 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             dismissButton = {
                 TextButton(onClick = {
                     passwordInput = ""
-		    showPassword = false
+                    showPassword = false
                     vm.clearPasswordPrompt()
                 }) { Text("Cancel") }
             }
         )
     }
-    // Handle special link messages before the normal message dialog.
-    LaunchedEffect(ui.message) {
+    
+        LaunchedEffect(ui.message) {
         val msg = ui.message ?: return@LaunchedEffect
         when {
             msg.startsWith("GoToPage:") -> {
@@ -552,11 +523,18 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             }
         }
     }
+
     ui.message?.let { msg ->
         if (!msg.startsWith("GoToPage:") && !msg.startsWith("OpenLink:")) {
             AlertDialog(onDismissRequest = vm::dismissMessage, title = { Text("MKpdf") }, text = { Text(msg) }, confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("OK") } })
         }
     }
+        ui.message?.let { msg ->
+        if (!msg.startsWith("GoToPage:") && !msg.startsWith("OpenLink:")) {
+            AlertDialog(onDismissRequest = vm::dismissMessage, title = { Text("MKpdf") }, text = { Text(msg) }, confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("OK") } })
+        }
+    }
+
     when (dialog) {
         "blank" -> PageInsertDialog("Add Blank Page", pageCount, page + 1, "Add", { dialog = "" }) { after, no ->
             dialog = ""; vm.edit("insert_blank", "at" to if (after) no else no - 1)
@@ -576,7 +554,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             else { imagePage = page; imageRect = rect; imageAsPage = false; images.launch(arrayOf("image/png", "image/jpeg")) }
             dialog = ""
         }
-        "lines" -> ExistingTextDialog(ui.lines, ui.busy, { dialog = "" }) { line, text -> vm.edit("edit_line", "page" to page, "line" to line.index, "text" to text); dialog = "" }
+        
+                "lines" -> ExistingTextDialog(ui.lines, ui.busy, { dialog = "" }) { line, text -> vm.edit("edit_line", "page" to page, "line" to line.index, "text" to text); dialog = "" }
         "theme" -> AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Theme") },
             text = {
                 Column {
@@ -607,7 +586,8 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
             fields.forEach { f -> key(f.name) { FieldEditor(f, ui.busy) { vm.setField(f.name, it) } } }
         }
     }
-    pendingLink?.let { url ->
+    
+        pendingLink?.let { url ->
         val allowed = url.startsWith("http://") || url.startsWith("https://") ||
                 url.startsWith("mailto:") || url.startsWith("tel:")
         AlertDialog(
@@ -635,19 +615,19 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     }) { Text("Open") }
                 }
             },
-            dismissButton = {
+                        dismissButton = {
                 TextButton(onClick = { pendingLink = null }) { Text("Cancel") }
             }
         )
     }
 }
-/** "Dec 7, 2026, 10:52 · 0.56 MB" — date of last opening plus the size reported by SAF. */
+
 private fun recentSubtitle(entry: RecentFile): String {
     val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
     val date = fmt.format(Date(entry.openedAt))
     return if (entry.size > 0) "$date · ${"%.2f".format(entry.size / 1048576.0)} MB" else date
 }
-/** One action revealed above the floating Menu button, in the same primary colour. */
+
 @Composable
 private fun FabOption(label: String, onClick: () -> Unit) {
     Button(
@@ -658,7 +638,7 @@ private fun FabOption(label: String, onClick: () -> Unit) {
         modifier = Modifier.shadow(4.dp, RoundedCornerShape(24.dp))
     ) { Text(label, style = MaterialTheme.typography.labelLarge) }
 }
-/** One row in the recent-file bottom sheet. */
+
 @Composable
 private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp),
@@ -669,7 +649,6 @@ private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
     }
 }
 
-/** One label/value pair in the Properties dialog. */
 @Composable
 private fun PropRow(label: String, value: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
