@@ -379,11 +379,7 @@ fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) ->
                     overlayBitmap = signatureBitmap,
                     overlayPage = signaturePage,
                     onOverlayPlace = { rect ->
-                        val tmpFile = java.io.File(context.cacheDir, "sig_place_${System.currentTimeMillis()}.png")
-                        tmpFile.outputStream().use { out ->
-                            signatureBitmap?.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                        }
-                        vm.placeSignature(signaturePage, tmpFile, rect)
+                        signatureBitmap?.let { bmp -> vm.placeSignature(signaturePage, bmp, rect) }
                         signatureBitmap = null
                         signaturePage = -1
                     },

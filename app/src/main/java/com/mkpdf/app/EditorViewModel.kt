@@ -189,14 +189,22 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     }
 
     /** Place a signature image on the given page at the specified rect (in PDF points). One undo step. */
-    fun placeSignature(page: Int, file: File, rect: List<Double>) {
+    fun placeSignature(page: Int, bitmap: Bitmap, rect: List<Double>) {
         val d = _ui.value.doc ?: return
         perform {
             val value = repo.run {
-                call("add_image", d, "page" to page, "path" to file.absolutePath, "name" to file.name, "rect" to rect)
+                val file = saf.tempInput(".png")
+                try {
+                    val ok = file.outputStream().use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    if (!ok) throw IllegalStateException("Could not write signature image")
+                    call("add_image", d, "page" to page, "path" to file.absolutePath, "name" to "signature.png", "rect" to rect)
+                } finally {
+                    file.delete()
+                }
             }
             publish(value)
-            file.delete() // Clean up the temporary signature PNG
         }
     }
     fun importImage(uri:Uri,page:Int,rect:List<Double>?,asPage:Boolean) {

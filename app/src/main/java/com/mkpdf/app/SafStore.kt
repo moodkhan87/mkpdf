@@ -232,6 +232,8 @@ class SafStore(private val context: Context) {
         resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
     }.getOrDefault(false)
     fun cleanInputs() {root.listFiles()?.filter { it.name.startsWith("input-") }?.forEach {it.delete()} }
+    /** Temp file inside the engine's private workspace. Cleaned on startup if left behind (name starts with "input-"). */
+    fun tempInput(ext: String = ".bin"): File = File(root, "input-${UUID.randomUUID()}$ext")
     /** Remove private copies that no longer belong to any history entry. */
     fun cleanOrphanCopies() {
         val keep = recents().mapNotNull { runCatching { Uri.parse(it.uri).path }.getOrNull() }.toSet()
