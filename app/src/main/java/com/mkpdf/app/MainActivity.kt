@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun EditorApp(vm: EditorViewModel, themeMode: ThemeMode, onTheme: (ThemeMode) -> Unit, external: Uri?, onExternalHandled: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
