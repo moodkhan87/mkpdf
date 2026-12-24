@@ -191,12 +191,16 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
     /** Place a signature image on the given page at the specified rect (in PDF points). One undo step. */
     fun placeSignature(page: Int, bitmap: Bitmap, rect: List<Double>) {
         val d = _ui.value.doc ?: return
+        // Counter-rotate the bitmap so the engine places it upright in user space,
+        // matching the upright preview the user saw on the rotated display.
+        val pageRot = ((d.pages.getOrNull(page)?.rotation ?: 0) % 360 + 360) % 360
+        val export = if (pageRot == 0) bitmap else rotateBitmap(bitmap, (360 - pageRot) % 360)
         perform {
             val value = repo.run {
                 val file = saf.tempInput(".png")
                 try {
                     val ok = file.outputStream().use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        export.compress(Bitmap.CompressFormat.PNG, 100, out)
                     }
                     if (!ok) throw IllegalStateException("Could not write signature image")
                     call("add_image", d, "page" to page, "path" to file.absolutePath, "name" to "signature.png", "rect" to rect)
@@ -206,6 +210,12 @@ class EditorViewModel(app:Application):AndroidViewModel(app) {
             }
             publish(value)
         }
+    }
+
+    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
+        val m = android.graphics.Matrix()
+        m.postRotate(degrees.toFloat())
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
     fun importImage(uri:Uri,page:Int,rect:List<Double>?,asPage:Boolean) {
         val d=_ui.value.doc?:return
